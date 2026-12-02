@@ -1056,7 +1056,7 @@ static void hw_text(const char *path, const char *text){
 }
 static volatile int g_hw_nudge = 0;
 static volatile long g_hw_idle_ms = 0;
-static int g_hw_show_s = 45;
+static int g_hw_show_s = 0;
 static void *hw_ctl_thread(void *){
     int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, value_at = 0, nudged = 0;
     while(!g_quit){
@@ -1077,8 +1077,9 @@ static void *hw_ctl_thread(void *){
         if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
         if(!l) asked = 0;
         if(l && !stall_said && t - g_hw_idle_ms > 10000){ stall_said = 1;
-            { int f = open(HW_FAIL, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(f >= 0) close(f); }
-            printf("hw: the decoder has not kept up for 10 s, the next start of the head unit uses the CPU decoder\n"); fflush(stdout); }
+            printf("hw: the decoder has not taken the stream for 10 s\n"); fflush(stdout); }
+        if(stall_said && t - g_hw_idle_ms < 1000){ stall_said = 0;
+            printf("hw: the decoder takes the stream again\n"); fflush(stdout); }
         usleep(50000);
     }
     return 0;
