@@ -1124,7 +1124,8 @@ static void *hw_thread(void *){
             if(want) value_at = ms_now() + 700;
             printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
         if(value_at && ms_now() >= value_at){ value_at = 0;
-            char c[48]; snprintf(c, sizeof c, "%lu value %d", WIN_ID, g_hw_value); walctl(c); }
+            char c[160]; snprintf(c, sizeof c, WALCTL " %lu value %d >/dev/null 2>&1 &", WIN_ID, g_hw_value);
+            if(system(c) != 0){} }
         const long t = ms_now();
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
         if(l && !asked){ asked = 1; send_key(12); }
