@@ -1058,9 +1058,10 @@ static void knob_hardkey(int slot, int down){
     switch(slot){
         case 1: fstamp(F_REHOLD); send_key(200); break;
         case 2: fstamp(F_REHOLD); break;
-        case 3: fstamp(F_REHOLD); send_key(5); break;
+        case 0: g_leave_ms = ms_now(); ftouch(F_LEAVE); break;
         case 4: fstamp(F_REHOLD); send_key(203); break;
-        default: g_leave_ms = ms_now(); ftouch(F_LEAVE); break;
+        case 6: fstamp(F_REHOLD); send_key(5); break;
+        default: fstamp(F_REHOLD); break;
     }
 }
 static void knob_feed(const unsigned char *pl, unsigned ln){
