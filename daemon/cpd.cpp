@@ -466,7 +466,7 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
-static int g_hw_value = 18;
+static int g_hw_value = -1;
 #define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static volatile long g_hw_video_ms = 0;
@@ -1123,6 +1123,7 @@ static void *hw_thread(void *){
         if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
             if(want) value_at = ms_now() + 700;
             printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        if(value_at && ms_now() >= value_at && g_hw_value < 0) value_at = 0;
         if(value_at && ms_now() >= value_at){ value_at = 0;
             char c[160]; snprintf(c, sizeof c, WALCTL " %lu value %d >/dev/null 2>&1 &", WIN_ID, g_hw_value);
             if(system(c) != 0){} }
