@@ -38,38 +38,62 @@ extern "C" PluginAppInfo pluginAppInfo;
 static void pump(int msec){ long long end=bmw::ms()+msec; while(bmw::ms()<end){ for(size_t i=0;i<bmw::q.size();++i) if(bmw::q[i].at<=bmw::ms()){ bmw::Runnable* r=bmw::q[i].r; bmw::q.erase(bmw::q.begin()+i); if(bmw::started) r->run(); break; } usleep(20000);} }
 static void pdc(int v){ static unsigned short t[2][16]; const char* a=v==1?"{\"PDCStatus\":1}":"{\"PDCStatus\":2}"; unsigned short* b=t[v==1]; int i=0; for(;a[i];++i)b[i]=a[i]; b[i]=0; struct{const unsigned short* p;} bs={b}; bmw::cds.stub(bmw::cds.object,*(const bmw::BasicString<unsigned short>*)&bs); }
 static void focus(unsigned st,bool v){ bmw::Parcel p; p.v=v; bmw::ActionDelegate d=bmw::h[st*100+1]; d.stub(d.object,p); }
+
+static const char* L="/dev/shmem/cpd-live"; static const char* H="/dev/shmem/cpd-hold"; static const char* R="/dev/shmem/cpd-rehold";
+static const char* LV="/dev/shmem/cpd-leave"; static const char* SH="/dev/shmem/cpd-show";
+static void mk(const char* p){ fclose(fopen(p,"w")); }
+static void stamp(long long off){ FILE* f=fopen(R,"w"); fprintf(f,"%lld\n",bmw::ms()+off); fclose(f); }
+static bool has(const char* p){ return access(p,F_OK)==0; }
+static int bad=0;
+static void ck(bool ok,const char* what){ printf("%s: %s\n",ok?"ok  ":"FAIL",what); if(!ok)bad=1; }
 int main(){
-  unlink("/dev/shmem/cpd-live"); unlink("/dev/shmem/cpd-hold"); unlink("/dev/shmem/cpd-plugin.log"); unlink("/dev/shmem/cpd-leave");
+  unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH); unlink("/dev/shmem/cpd-plugin.log");
   bmw::IPluginApp* a=pluginAppInfo.create(*(bmw::IDispatcher*)0,"x",*(bmw::Bundle*)0,*(bmw::Bundle*)0);
-  int bad=0;
-  pump(6500); if(!bmw::events.empty()){puts("FAIL: event without session");bad=1;}
-  fclose(fopen("/dev/shmem/cpd-live","w")); pump(1200);
-  if(bmw::events.size()!=1||bmw::events[0]!=52){puts("FAIL: no first event 52");bad=1;}
-  pump(7500); if(bmw::events.size()!=2||bmw::events[1]!=54){puts("FAIL: no retry with 54");bad=1;}
-  if(access("/dev/shmem/cpd-hold",F_OK)==0){puts("FAIL: hold file without focus");bad=1;}
-  focus(13,true); pump(600); if(access("/dev/shmem/cpd-hold",F_OK)!=0){puts("FAIL: no hold file on focus");bad=1;}
-  pump(9000); if(bmw::events.size()!=2){puts("FAIL: events while held");bad=1;}
-  fclose(fopen("/dev/shmem/cpd-leave","w")); focus(13,false); pump(1500);
-  if(access("/dev/shmem/cpd-hold",F_OK)==0){puts("FAIL: hold file after leave");bad=1;}
-  pump(9000); if(bmw::events.size()!=2){puts("FAIL: re-pulled after leave key");bad=1;}
-  unlink("/dev/shmem/cpd-live"); pump(1200); fclose(fopen("/dev/shmem/cpd-live","w")); pump(1200);
-  if(bmw::events.size()!=3){puts("FAIL: no event on new session");bad=1;}
-  focus(13,true); pump(600); focus(13,false); pump(1500);            // camera took the screen: no key file -> hidden
-  if(access("/dev/shmem/cpd-hold",F_OK)==0){puts("FAIL: hold file during camera");bad=1;}
-  size_t n0=bmw::events.size(); fclose(fopen("/dev/shmem/cpd-show","w")); pump(1500);
-  if(bmw::events.size()!=n0+1){puts("FAIL: no event after camera");bad=1;}
-  if(!bmw::cdsSet){puts("FAIL: no CDS handler");bad=1;}
-  else{
-    focus(13,true); pump(600); if(access("/dev/shmem/cpd-hold",F_OK)!=0){puts("FAIL: not held before pdc");bad=1;}
-    pdc(1); pump(300); if(access("/dev/shmem/cpd-hold",F_OK)==0){puts("FAIL: shown during pdc (popup case)");bad=1;}
-    pdc(2); pump(300); if(access("/dev/shmem/cpd-hold",F_OK)!=0){puts("FAIL: not shown after pdc (popup case)");bad=1;}
-    size_t n1=bmw::events.size();
-    pdc(1); pump(100); focus(13,false); pump(4000); if(bmw::events.size()!=n1){puts("FAIL: event during pdc");bad=1;}
-    if(access("/dev/shmem/cpd-hold",F_OK)==0){puts("FAIL: shown during pdc (view case)");bad=1;}
-    pdc(2); pump(1500); if(bmw::events.size()!=n1+1){puts("FAIL: no event after pdc");bad=1;}
-    focus(13,true); pump(600); if(access("/dev/shmem/cpd-hold",F_OK)!=0){puts("FAIL: not held after pdc");bad=1;}
-    fclose(fopen("/dev/shmem/cpd-leave","w")); focus(13,false); pump(1000); size_t n2=bmw::events.size();
-    pdc(1); pump(500); pdc(2); pump(1500); if(bmw::events.size()!=n2){puts("FAIL: pulled back after pdc although left by key");bad=1;}
-  }
-  pluginAppInfo.destroy(a); unlink("/dev/shmem/cpd-live"); unlink("/dev/shmem/cpd-hold");
-  puts(bad?"RESULT: FAIL":"RESULT: PASS"); system("cat /dev/shmem/cpd-plugin.log"); return bad; }
+  pump(6500); ck(bmw::events.empty(),"no event without a session");
+  focus(10,true); pump(1500); ck(bmw::events.empty(),"entry page without a session: no event");
+  focus(10,false); focus(13,true); pump(700); ck(!has(H),"hold page without a session: picture stays hidden");
+  mk(L); pump(1300); ck(has(H),"session starts on the hold page: picture shown");
+  ck(bmw::events.empty(),"no event needed while the hold page has the focus");
+  unlink(L); pump(700); ck(!has(H),"session ends on the hold page: picture hidden");
+  mk(L); pump(700); ck(has(H),"session back: picture shown again");
+  stamp(0); focus(13,false); focus(10,true); pump(400);
+  ck(bmw::events.size()==1&&bmw::events[0]==200,"BACK: one event 200 brings the hold page back");
+  ck(has(H),"BACK: picture never hidden");
+  focus(10,false); focus(13,true); pump(300);
+  stamp(0); focus(13,false); pump(400);
+  ck(bmw::events.size()==1,"second BACK within 1 s: postponed, not dropped");
+  pump(1200); ck(bmw::events.size()==2,"second BACK: sent after the 1 s limit");
+  ck(has(H),"second BACK: picture never hidden");
+  focus(13,true); pump(300);
+  stamp(-5000); focus(13,false); pump(400);
+  ck(bmw::events.size()==2&&!has(H),"old key stamp + page left: hidden, not pulled back");
+  focus(10,true); pump(2500); ck(bmw::events.size()==2,"entry page with a session: no automatic jump");
+  focus(10,false); focus(13,true); pump(300); ck(has(H),"button -> hold page: picture shown");
+  mk(LV); focus(13,false); pump(600); ck(!has(H),"MENU: hidden");
+  pump(3000); ck(bmw::events.size()==2,"MENU: not pulled back");
+  focus(13,true); pump(300); stamp(0); mk(LV); focus(13,false); pump(600);
+  ck(!has(H)&&bmw::events.size()==2,"BACK then MENU: MENU wins");
+  unlink(L); pump(1200); mk(L); pump(1500);
+  ck(bmw::events.size()==3,"new session: one automatic event");
+  focus(13,true); pump(600); focus(13,false); pump(600); ck(!has(H),"camera took the screen: hidden");
+  size_t n0=bmw::events.size(); mk(SH); pump(1500); ck(bmw::events.size()==n0+1,"camera gone: event");
+  focus(13,true); pump(600); ck(has(H),"held before the parking view");
+  pdc(1); pump(300); ck(!has(H),"parking view: hidden");
+  pump(1500); ck(!has(H),"parking view: stays hidden while the hold page has the focus");
+  pdc(2); pump(700); ck(has(H),"parking view off: shown again");
+  size_t n1=bmw::events.size();
+  pdc(1); pump(100); focus(13,false); pump(4000); ck(bmw::events.size()==n1&&!has(H),"parking view took the page: no event, hidden");
+  pdc(2); pump(1500); ck(bmw::events.size()==n1+1,"parking view off: event");
+  focus(13,true); pump(600);
+  size_t before=bmw::events.size();
+  for(int i=0;i<14;i++){ stamp(0); focus(13,false); pump(1300); focus(13,true); pump(200); }
+  ck(bmw::events.size()==before+14,"fourteen BACK presses in a row: fourteen events, no loop guard");
+  ck(has(H),"fourteen BACK presses: picture still shown");
+  ck(bmw::events.back()==200+(bmw::events.size()-1)/10,"event pool: next event after ten uses");
+  pump(6000); ck(has(H),"no false 'ignored' verdict after the last return");
+  stamp(0); focus(13,false); pump(6500);
+  ck(!has(H),"event ignored by the HMI: hidden after 5 s");
+  size_t n3=bmw::events.size(); unsigned evIgnored=bmw::events.back();
+  mk(SH); pump(1500); ck(bmw::events.size()==n3+1&&bmw::events.back()==evIgnored+1,"after an ignored event the next one from the pool is used");
+  pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
+  puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }

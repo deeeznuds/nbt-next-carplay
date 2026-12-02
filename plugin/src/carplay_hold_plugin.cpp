@@ -1,25 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// libNbtCarPlay.so - "CarPlay" entry under Multimedia for the original BMW NBT (HMI plugin).
-//
-// Purpose: while the CarPlay picture of cpd is on screen, iDrive sits on an inert "hold" page, so controller
-// turns / pushes / tilts do nothing in the BMW menus underneath. The picture is not drawn here (cpd draws its own
-// window in front of the HMI). This page only tells cpd when it may show the picture and take the controller.
-//
-// Based on aa_entry_plugin.cpp of nbt-android-auto (https://github.com/mbalous/nbt-android-auto), which is in turn based on
-// NBT-AAD's rhmiapp (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto). Both PolyForm Noncommercial 1.0.0.
+// Based on aa_entry_plugin.cpp of nbt-android-auto (https://github.com/mbalous/nbt-android-auto) and NBT-AAD's rhmiapp (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto).
 // Required Notice: Copyright (c) 2026 the NBT Android Auto contributors
 // Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)
-// The hold-state logic (nested inert states 13..20, focus events 52 / 54, loop guard, checker / verifier) is theirs,
-// car-proven on an F07 with HMI NBT_3D1407. Service start, picture modes and restart pages are left out.
-//
-// Files in /dev/shmem (RAM):
-//   cpd-live    written by cpd: a CarPlay session is delivering video
-//   cpd-hold    written here:   a hold page has the focus -> cpd shows the picture and takes the controller
-//   cpd-leave   written by cpd: a key that leaves CarPlay was pressed (MENU, NAV, MAP, OPTION)
-//   cpd-rehold  written by cpd: a key CarPlay keeps was pressed (MEDIA, COM): come back to the hold page
-//   cpd-plugin.log   small log
-// Safety: the plugin counts HMI starts in <plugin dir>/boots and clears the count 120 s after a start. Three starts
-// in a row that did not live that long, or a file <plugin dir>/off, and the factory returns no application.
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -58,7 +40,7 @@ typedef Delegate<bool,const Parcel&,void,void,void> ActionDelegate;
 typedef Delegate<bool,const BasicString<unsigned short>&,void,void,void> CdsDelegate;
 class TextID {
 public:
-    explicit TextID(unsigned id);   // ID(id, 0x28): {u32 id, u32 type}, trivially destructible
+    explicit TextID(unsigned id);
 private:
     uint32_t storage_[4];
 };
@@ -79,11 +61,12 @@ const char* const kLive="/dev/shmem/cpd-live";
 const char* const kHold="/dev/shmem/cpd-hold";
 const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
-const char* const kShow="/dev/shmem/cpd-show";     // written by cpd: the camera is gone, CarPlay was on screen before it
+const char* const kShow="/dev/shmem/cpd-show";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
-const unsigned kEntryState=10, kHoldState=13, kEvHold=52, kEvHoldAlt=54, kFocus=1, kVisible=11, kStatusModel=4;
+const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
+const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;
+const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3 };
-const unsigned kHoldCount=8;
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
 long now_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long)t.tv_sec; }
 long long now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long long)t.tv_sec*1000+t.tv_nsec/1000000; }
@@ -100,7 +83,17 @@ void plog(const char* what,int a=0) {
     close(fd);
 }
 bool live() { return access(kLive,F_OK)==0; }
-// --- start counter (see "Safety" above) ---
+bool keptKey() {
+    char b[24];
+    int fd=open(kRehold,O_RDONLY);
+    if(fd<0)return false;
+    ssize_t n=read(fd,b,sizeof(b)-1);
+    close(fd);
+    if(n<=0){unlink(kRehold);return true;}
+    b[n]=0;
+    const long long age=now_ms()-atoll(b);
+    return age>=0&&age<=kKeptKeyMs;
+}
 int readBoots() {
     char p[160],b[16]; snprintf(p,sizeof(p),"%s/boots",kDir);
     int fd=open(p,O_RDONLY); if(fd<0)return 0;
@@ -111,10 +104,6 @@ void writeBoots(int v) {
     int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0)return;
     int n=snprintf(b,sizeof(b),"%d\n",v); if(write(fd,b,(size_t)n)<0){} close(fd);
 }
-// Early start of cpd (2026-11-21): the plugin is created ~12 s after the head wakes, customer.sh runs ~35 s later.
-// cpd is started from here, on its own thread (never the HMI thread), in a new process group, output to customer.sh's
-// log. A cpd that is already running makes the new one exit at once (and so does customer.sh's later start).
-// Not started when /var/carplay_off exists (customer.sh's switch) or a file 'nostart' lies in the plugin directory.
 void launchCpd() {
 #ifdef __QNXNTO__
     const char* const bin="/fs/sda0/carplay/cpd";
@@ -143,16 +132,9 @@ void* bootOkThread(void*) { launchCpd(); sleep(45); writeBoots(0); plog("start s
 bool noAuto() { char p[160]; snprintf(p,sizeof(p),"%s/noauto",kDir); return access(p,F_OK)==0; }
 bool disabled() { char p[160]; snprintf(p,sizeof(p),"%s/off",kDir); return access(p,F_OK)==0; }
 
-// Parking sensors (CDS property sensors.PDCStatus, '{"PDCStatus":1}' = the parking view is on screen, as in
-// nbt-android-auto): while it is on, CarPlay is hidden and no focus event goes out, so the BMW parking view stays
-// visible; when it ends, CarPlay comes back if it was on screen before (not after a leaving key).
 bool g_pdcOn=false, g_pdcFromCarPlay=false;
 long long g_pageLeftMs=-100000;
 class Entry;
-// Automatic mode: every 500 ms on the HMI thread, from 5 s after the plugin is created. When cpd starts delivering video
-// (cpd-live appears) and no hold page has the focus, the focus event is sent from wherever iDrive is; if the HMI did not
-// take it, once more 7 s later with the other event number. Nothing after a leaving key: the driver comes back by the
-// menu entry or MEDIA. (nbt-android-auto's "show request", car-proven there: PluginApp::start() in create(), then post().)
 class Watcher : public bmw::Runnable {
 public:
     Entry* e; bool prev, want; int tries; long long lastTryMs;
@@ -161,122 +143,125 @@ public:
 };
 class Checker : public bmw::Runnable {
 public:
-    Entry* e; bool pending;
-    Checker():e(0),pending(false) {}
+    Entry* e; bool pending, again;
+    Checker():e(0),pending(false),again(false) {}
     void run();
 };
 class Verifier : public bmw::Runnable {
 public:
-    Entry* e; bool pending;
-    Verifier():e(0),pending(false) {}
+    Entry* e; bool pending; long long armedMs;
+    Verifier():e(0),pending(false),armedMs(0) {}
     void run();
 };
-struct HoldSlot { Entry* e; unsigned idx; };
 class Entry : public bmw::Runnable {
 public:
+    enum HoldResult { kSent, kLater, kRefused };
     bmw::PluginApp* app;
-    bool stopping, polling, entryFocused, running;
-    unsigned focusMask, visibleMask;
-    unsigned shownText; long window; unsigned holds, ignoredHolds; long lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
+    bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
+    unsigned shownText, holds, ignoredHolds, evIdx, evUses, evIgnoredSeen;
+    long window; long long lastSideHoldMs, lastHoldMs, holdGainedMs;
     Checker checker;
     Verifier verifier;
     Watcher watcher;
-    HoldSlot slots[kHoldCount];
-    Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),focusMask(0),visibleMask(0),
-            shownText(0),window(0),holds(0),ignoredHolds(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0) {
+    Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
+            shownText(0),holds(0),ignoredHolds(0),evIdx(0),evUses(0),evIgnoredSeen(0),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000),holdGainedMs(-100000) {
         checker.e=this; verifier.e=this; watcher.e=this;
-        for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
     }
-    bool holdFocused() const { return focusMask!=0; }
-    bool holdVisible() const { return visibleMask!=0; }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
-    void verify() { if(!verifier.pending&&!stopping&&app){verifier.pending=true;app->post(&verifier,5000);} }
+    void verify() { if(!verifier.pending&&!stopping&&app){verifier.pending=true;verifier.armedMs=lastHoldMs;app->post(&verifier,5000);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
-    // One focus event per second at most, ten per minute at most (the HMI stops honouring a flood of them).
-    void hold(const char* why) {
-        if(g_pdcOn){plog("hold skipped: parking view is on");g_pdcFromCarPlay=true;return;}
+    unsigned holdDelay() const { const long long d=1000-(now_ms()-lastHoldMs); return d<50?50u:(unsigned)d+20u; }
+    HoldResult hold(const char* why,bool counted=true) {
+        if(g_pdcOn){plog("hold skipped: parking view is on");g_pdcFromCarPlay=true;return kRefused;}
         const long long tm=now_ms();
-        if(tm-lastHoldMs<1000){plog("hold skipped (one was just sent)");return;}
-        lastHoldMs=tm;lastAutoHold=now_s();
-        long t=now_s();
+        if(tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
+        lastHoldMs=tm;
+        const long t=now_s();
         if(t-window>=60){window=t;holds=0;}
-        if(++holds>10){hide("hold refused by loop guard (10/min)");return;}
-        const unsigned ev=ignoredHolds%2?kEvHoldAlt:kEvHold;
+        if(counted&&++holds>10){hide("hold refused by loop guard (10/min)");return kRefused;}
+        if(ignoredHolds!=evIgnoredSeen){evIgnoredSeen=ignoredHolds;evUses=kEvPoolUses;}
+        if(evUses>=kEvPoolUses){evIdx=(evIdx+1)%kEvPoolCount;evUses=0;}
+        ++evUses;
+        const unsigned ev=kEvPoolFirst+evIdx;
         plog(why,(int)holds);
         plog("  focus event",(int)ev);
         app->triggerEvent(ev);
         verify();
+        return kSent;
     }
-    // HMI thread, every 500 ms while one of our pages has the focus
     void run() {
         if(stopping||!app){polling=false;return;}
-        if(!entryFocused&&!holdFocused()){polling=false;return;}
+        if(!entryFocused&&!holdFocused){polling=false;return;}
         running=live();
-        unsigned text=running?kTxtRunning:kTxtNoPhone;
+        const unsigned text=running?kTxtRunning:kTxtNoPhone;
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
-        long t=now_s();
-        if(running&&entryFocused&&!holdFocused()&&t-lastAutoHold>=10){lastAutoHold=t;hold("hold (entry page, retry)");}
+        if(holdFocused){
+            const bool shown=access(kHold,F_OK)==0;
+            if(running&&!g_pdcOn&&!shown){touch(kHold);plog("hold page: session is on, CarPlay shown");}
+            else if(!running&&shown)hide("hold page: session ended -> hide");
+        }
         app->post(this,500);
     }
     void startPolling(unsigned delay) { if(!polling&&!stopping){polling=true;app->post(this,delay);} }
     static bool entryFocus(void* self,const bmw::Parcel& p) {
         Entry* e=static_cast<Entry*>(self);
         bool focused=false;p.readBool(focused);
-        e->entryFocused=focused;e->lastFocusMs=now_ms();
+        e->entryFocused=focused;
         plog("entry focus",focused);
-        if(focused&&!e->stopping){
-            unlink(kLeave);unlink(kRehold);                 // the driver came here on purpose
-            e->running=live();
-            e->startPolling(50);if(e->running)e->check(30);
-        }
+        if(focused&&!e->stopping){unlink(kLeave);e->running=live();e->startPolling(50);}
         return true;
     }
     static bool holdFocus(void* self,const bmw::Parcel& p) {
-        HoldSlot* s=static_cast<HoldSlot*>(self); Entry* e=s->e;
+        Entry* e=static_cast<Entry*>(self);
         bool focused=false;p.readBool(focused);
-        if(focused)e->focusMask|=1u<<s->idx; else e->focusMask&=~(1u<<s->idx);
-        e->lastFocusMs=now_ms();
-        plog(focused?"hold focus 1, level":"hold focus 0, level",(int)s->idx);
-        if(focused){unlink(kLeave);unlink(kRehold);if(g_pdcOn)g_pdcFromCarPlay=true;else touch(kHold);e->ignoredHolds=0;e->startPolling(500);}
-        else e->check(150);            // decide after the HMI has finished its transition (see Checker)
+        e->holdFocused=focused;
+        plog("hold focus",focused);
+        if(focused){
+            unlink(kLeave);e->checker.again=false;e->ignoredHolds=0;e->holdGainedMs=now_ms();
+            if(g_pdcOn)g_pdcFromCarPlay=true; else if(live())touch(kHold);
+            e->startPolling(500);
+        }else e->check(150);
         return true;
     }
     static bool holdVisibility(void* self,const bmw::Parcel& p) {
-        HoldSlot* s=static_cast<HoldSlot*>(self); Entry* e=s->e;
+        Entry* e=static_cast<Entry*>(self);
         bool visible=false;p.readBool(visible);
-        if(visible)e->visibleMask|=1u<<s->idx; else e->visibleMask&=~(1u<<s->idx);
+        e->holdVisible=visible;
         return true;
     }
 };
-// Shortly after a hold state lost the focus:
-//   another hold state has it (BACK climbed a level)                  -> nothing
-//   cpd saw a leaving key (MENU, NAV, MAP, OPTION)                    -> hide
-//   cpd saw a key CarPlay keeps (MEDIA, COM)                          -> back to the hold page
-//   a hold state is still visible (side panel / popup)               -> one re-hold (rate-limited), else wait
-//   the entry page has the focus (all hold levels used up)           -> one re-hold
-//   else                                                              -> hide
 void Checker::run() {
     pending=false;
-    if(!e||e->stopping||!e->app||e->holdFocused())return;
+    if(!e||e->stopping||!e->app)return;
+    if(e->holdFocused){again=false;return;}
     e->running=live();
-    if(unlink(kLeave)==0){unlink(kRehold);g_pdcFromCarPlay=false;e->hide("check: leave key");return;}
-    if(g_pdcOn){g_pdcFromCarPlay=true;e->hide("check: parking view");return;}
-    if(unlink(kRehold)==0&&e->running){e->hold("check: kept key -> hold");return;}
-    if(e->running&&e->holdVisible()){
-        long long tm=now_ms();
+    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_pdcFromCarPlay=false;e->hide("check: leave key");return;}
+    if(g_pdcOn){again=false;g_pdcFromCarPlay=true;e->hide("check: parking view");return;}
+    const bool kept=again||keptKey();
+    again=false;
+    if(e->running&&kept){
+        if(e->hold("check: kept key -> hold",false)==Entry::kLater){again=true;e->check(e->holdDelay());}
+        return;
+    }
+    if(e->running&&e->holdVisible){
+        const long long tm=now_ms();
         if(tm-e->lastSideHoldMs>=1500){e->lastSideHoldMs=tm;e->hold("check: side panel/popup -> hold");}
         else plog("check: side panel/popup, waiting");
         return;
     }
-    if(e->running&&e->entryFocused){e->hold("check: entry page reached -> hold");return;}
     g_pageLeftMs=now_ms();
     e->hide("check: page left");
 }
-// Safety net: 5 s after a hold attempt a hold state must have the focus; otherwise the picture is hidden, so turns and
-// presses never drive an invisible iDrive page underneath.
 void Verifier::run() {
     pending=false;
-    if(!e||e->stopping||!e->app||e->holdFocused())return;
+    if(!e||e->stopping||!e->app)return;
+    if(e->lastHoldMs>armedMs){
+        pending=true;armedMs=e->lastHoldMs;
+        const long long d=5000-(now_ms()-armedMs);
+        e->app->post(this,d<50?50u:(unsigned)d);
+        return;
+    }
+    if(e->holdFocused||e->holdGainedMs>=armedMs)return;
     ++e->ignoredHolds;
     e->hide("verify: no hold state focused -> hide");
 }
@@ -285,23 +270,23 @@ void Watcher::run() {
     const bool cur=live();
     if(cur&&!prev){want=true;tries=0;lastTryMs=0;plog("auto: CarPlay session started");}
     if(g_pdcOn&&access(kShow,F_OK)==0){unlink(kShow);g_pdcFromCarPlay=true;plog("auto: camera gone, waiting for the parking view to end");}
-    if(unlink(kShow)==0&&cur&&!e->holdFocused()){want=true;tries=0;lastTryMs=0;unlink(kLeave);plog("auto: back after the camera");}
+    if(unlink(kShow)==0&&cur&&!e->holdFocused){want=true;tries=0;lastTryMs=0;unlink(kLeave);plog("auto: back after the camera");}
     if(!cur)want=false;
     prev=cur;
-    if(want&&e->holdFocused())want=false;
+    if(want&&e->holdFocused)want=false;
     if(want&&access(kLeave,F_OK)==0){want=false;plog("auto: dropped, a leaving key was pressed");}
     if(want&&!g_pdcOn){
         const long long tm=now_ms();
         if(tries==0||tm-lastTryMs>=7000){
             if(tries>=2){want=false;plog("auto: the HMI did not take the focus event twice, giving up");}
-            else{++tries;lastTryMs=tm;e->hold("auto: hold");}
+            else if(e->hold("auto: hold")!=Entry::kLater){++tries;lastTryMs=tm;}
         }
     }
     e->app->post(this,500);
 }
 Entry entry;
 bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
-    const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);   // data_ = the UTF-16 text itself
+    const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);
     char text[64]; size_t n=0;
     while(p&&p[n]&&n<sizeof(text)-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
     text[n]=0;
@@ -313,13 +298,13 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
     plog("PDCStatus",st);
     if(st==1){
         g_pdcOn=true;
-        g_pdcFromCarPlay=access(kHold,F_OK)==0||entry.holdFocused()||now_ms()-g_pageLeftMs<3000;
+        g_pdcFromCarPlay=access(kHold,F_OK)==0||entry.holdFocused||now_ms()-g_pageLeftMs<3000;
         plog("parking view on, CarPlay was on screen",g_pdcFromCarPlay?1:0);
         if(access(kHold,F_OK)==0)entry.hide("parking view on -> hide");
     }else if(g_pdcOn){
         g_pdcOn=false;
         if(g_pdcFromCarPlay&&live()&&access(kLeave,F_OK)!=0){
-            if(entry.holdFocused()){touch(kHold);plog("parking view off: CarPlay shown again");}
+            if(entry.holdFocused){touch(kHold);plog("parking view off: CarPlay shown again");}
             else{entry.watcher.want=true;entry.watcher.tries=0;entry.watcher.lastTryMs=0;plog("parking view off: back to CarPlay");}
         }
         g_pdcFromCarPlay=false;
@@ -354,23 +339,20 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     writeBoots(boots+1);
     plog("create, start count",boots+1);
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
-    entry.app=app;entry.stopping=false;entry.polling=false;entry.checker.e=&entry;entry.checker.pending=false;entry.verifier.e=&entry;entry.verifier.pending=false;
-    entry.focusMask=entry.visibleMask=0;
+    entry.app=app;entry.stopping=false;entry.polling=false;
+    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.verifier.e=&entry;entry.verifier.pending=false;
+    entry.entryFocused=entry.holdFocused=entry.holdVisible=false;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
+    bmw::ActionDelegate onHold={&entry,&Entry::holdFocus};
+    bmw::ActionDelegate onHoldVisible={&entry,&Entry::holdVisibility};
     app->addHandler(kEntryState,kFocus,onEntry);
-    for(unsigned i=0;i<kHoldCount;++i){
-        bmw::ActionDelegate onHold={&entry.slots[i],&Entry::holdFocus};
-        bmw::ActionDelegate onHoldVisible={&entry.slots[i],&Entry::holdVisibility};
-        app->addHandler(kHoldState+i,kFocus,onHold);
-        app->addHandler(kHoldState+i,kVisible,onHoldVisible);
-    }
+    app->addHandler(kHoldState,kFocus,onHold);
+    app->addHandler(kHoldState,kVisible,onHoldVisible);
     created=true;
     g_pdcOn=false;g_pdcFromCarPlay=false;
     entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.want=false;
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
-        // PluginApp::start() makes the HMI serve post()ed runnables before the page was ever opened. Looked up at run
-        // time: a head without the symbol only loses the automatic mode.
         typedef bool (*StartFn)(bmw::PluginApp*);
         const char* const sym="_ZN3bmw9PluginApp5startEv";
         StartFn fn=(StartFn)dlsym(RTLD_DEFAULT,sym);

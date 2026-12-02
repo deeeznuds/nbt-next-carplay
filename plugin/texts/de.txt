@@ -2,3 +2,4 @@
 1=CarPlay
 2=Phone not connected
 3=CarPlay is running
+4=CarPlay öffnen
