@@ -469,6 +469,8 @@ static char g_hw_dummy[16] = "-236";
 static int g_hw_value = 18;
 #define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
+static volatile long g_hw_video_ms = 0;
+static long ms_now(void);
 static void hw_write(const unsigned char *data, int len){
     const int fd = g_hw_fd;
     if(fd < 0) return;
@@ -483,6 +485,7 @@ static void hw_write(const unsigned char *data, int len){
     }
 }
 static void vq_push(const unsigned char *data, int len){
+    if(g_hw) g_hw_video_ms = ms_now();
     pthread_mutex_lock(&g_vm);
     if(g_vqt - g_vqh >= VQN){ g_vdropped++; pthread_mutex_unlock(&g_vm); return; }
     VSlot *sl = &g_vq[g_vqt % VQN];
@@ -1069,7 +1072,9 @@ static void *hw_thread(void *){
     else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
     printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
     hw_text(HW_DIR "/decoder.stale", "0\n");
-    if(hw_pid_alive()){ printf("hw: decoder already running, using it\n"); fflush(stdout); }
+    int nudge = 0;
+    if(hw_pid_alive()){ nudge = access(HW_DIR "/nostale", F_OK) != 0;
+        printf("hw: decoder already running, using it%s\n", nudge ? " (it hides a still picture, key frames keep it up)" : ""); fflush(stdout); }
     else if(access(HW_DIR "/started", F_OK) == 0){
         printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
         g_vready = 1; return 0;
@@ -1079,6 +1084,7 @@ static void *hw_thread(void *){
     } else {
         wait_window_free();
         ftouch(HW_DIR "/started");
+        ftouch(HW_DIR "/nostale");
         char cmd[512];
         snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
                  " --input %s --size 1280x480 --fps 30 --hw </dev/null >>" HW_DIR "/decoder.log 2>&1 & echo $! > " HW_DIR "/pid", fifo);
@@ -1092,7 +1098,7 @@ static void *hw_thread(void *){
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     g_hw_fd = fd;
     printf("hw: decoder is reading the stream\n"); fflush(stdout);
-    int shown = -1, live = -1, asked = 0; long last_state = 0, value_at = 0;
+    int shown = -1, live = -1, asked = 0; long last_state = 0, value_at = 0, nudged = 0;
     unsigned long dropped = 0;
     unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
     while(!g_quit && vbuf){
@@ -1122,6 +1128,7 @@ static void *hw_thread(void *){
         const long t = ms_now();
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
         if(l && !asked){ asked = 1; send_key(12); }
+        if(nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
         if(!l) asked = 0;
     }
     free(vbuf);
