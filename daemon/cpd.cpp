@@ -178,6 +178,8 @@ static int g_arate = 44100;
 #define AMAXLAT g_arate
 static int g_asrc_set = 0;
 static int g_asrc = 0;
+static unsigned g_aconn = 0xB8;
+static const char *g_adev = "input_stereo_3";
 #define AROUTE_IDLE_S 10
 #define AROUTE_FLAG "/dev/shmem/cpd-aroute"
 static volatile long long g_alast = 0;
@@ -334,10 +336,10 @@ static void *audio_thread_browser(void *){
     for(int t = 0; t < 2 && (rc != 0 || !h); t++){
         A2I_Params p; memset(&p, 0, sizeof(p));
         p.reserved0 = 0x02000000; p.devType = 0; p.gapMode = 1; p.uNumberOfPackages = 2; p.uSizeOfPackage = pkg = sizes[t];
-        p.uNumChannels = 2; p.uSizeOfSample = 2; p.uSampleRate = 48000; p.pDevIdentifier = "input_stereo_3";
+        p.uNumChannels = 2; p.uSizeOfSample = 2; p.uSampleRate = 48000; p.pDevIdentifier = g_adev;
         p.eBufferFormat = 1; p.audioDataBitFormat = 0; p.writeTrigger = 0x05555555; p.uTimeout = 2000;
         h = NULL; rc = a_open(&h, &p);
-        printf("audio: A2I open input_stereo_3 48000 Hz, %u-byte packages x2 rc=%d\n", pkg, rc); fflush(stdout);
+        printf("audio: A2I open %s 48000 Hz, %u-byte packages x2 rc=%d\n", g_adev, pkg, rc); fflush(stdout);
     }
     if(rc != 0 || !h){ g_audio_off = 1; return 0; }
     int prebuf = 1, errs = 0; long long last_try = 0; unsigned long written = 0;
@@ -348,10 +350,10 @@ static void *audio_thread_browser(void *){
         if(!g_ar_built && avail > 0 && now - g_alast < 2000000 && now - last_try > 15000000){
             last_try = now;
             int r = aroute(1); if(r == 1) g_ar_built = 1;
-            printf("audio: source 0xB8 %s\n", r == 1 ? "granted" : r < 0 ? "REFUSED by the car" : "not answered"); fflush(stdout);
+            printf("audio: source 0x%02X %s\n", g_aconn, r == 1 ? "granted" : r < 0 ? "REFUSED by the car" : "not answered"); fflush(stdout);
         } else if(g_ar_built && now - g_alast > (long long)AROUTE_IDLE_S * 1000000 && now - last_try > 5000000){
             last_try = now;
-            if(aroute(0) == 1){ g_ar_built = 0; printf("audio: silent for %d s, source 0xB8 removed\n", AROUTE_IDLE_S); fflush(stdout); }
+            if(aroute(0) == 1){ g_ar_built = 0; printf("audio: silent for %d s, source 0x%02X removed\n", AROUTE_IDLE_S, g_aconn); fflush(stdout); }
         }
         void *buf = NULL; unsigned size = 0;
         int g = a_get(h, &buf, &size);
@@ -380,7 +382,7 @@ static void *audio_thread_browser(void *){
         if(++written == 2){ printf("audio: A2I stream started\n"); fflush(stdout); }
     }
     if(g_ar_built || access(AROUTE_FLAG, F_OK) == 0){ int r = aroute(0); if(r == 1) g_ar_built = 0;
-        printf("audio: exit, source 0xB8 %s\n", r == 1 ? "removed" : "NOT removed (start cpd again or restart the head if the radio stays muted)"); fflush(stdout); }
+        printf("audio: exit, source 0x%02X %s\n", g_aconn, r == 1 ? "removed" : "NOT removed (start cpd again or restart the head if the radio stays muted)"); fflush(stdout); }
     a_close(&h);
     printf("audio: closed (underruns=%lu drops=%lu)\n", g_aunder, g_adrop); fflush(stdout);
     return 0;
@@ -1127,12 +1129,12 @@ static int aroute(int build){
     m[16] = g_cm_addr; m[17] = g_cm_addr >> 8; m[18] = g_m_dev; m[19] = g_m_dev >> 8;
     m[20] = 0x03; m[21] = (unsigned char)g_cm_inst; m[22] = fkt; m[23] = fkt >> 8; m[24] = 0x6;
     put32(m + 28, g_m_client); put32(m + 32, 4);
-    m[36] = handle >> 8; m[37] = handle; m[38] = 0x00; m[39] = 0xB8;
+    m[36] = handle >> 8; m[37] = handle; m[38] = 0x00; m[39] = g_aconn;
     g_ar_handle = handle; g_ar_fkt = fkt; g_ar_result = 0;
     if(build){ int fd = open(AROUTE_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(fd >= 0) close(fd); }
     int rc = dsi_request(0x2, m, sizeof m);
-    printf("aroute: %s 0xB8 -> ConnectionMaster 03/%02X at %04X, own address %04X, send rc=%d\n",
-           build ? "build" : "remove", g_cm_inst, g_cm_addr, g_m_dev, rc); fflush(stdout);
+    printf("aroute: %s 0x%02X -> ConnectionMaster 03/%02X at %04X, own address %04X, send rc=%d\n",
+           build ? "build" : "remove", g_aconn, g_cm_inst, g_cm_addr, g_m_dev, rc); fflush(stdout);
     if(rc != 0) return 0;
     for(int w = 0; w < 60 && !g_ar_result; w++) usleep(50000);
     int r = g_ar_result; g_ar_fkt = 0;
@@ -1254,7 +1256,8 @@ int main(int argc, char **argv){
           char *eq = strchr(argv[i], '=');
           if(!eq){ argv[n++] = argv[i]; continue; }
           if(!strncmp(argv[i], "audio=", 6)) g_audio_off = (atoi(eq+1) == 0);
-          else if(!strncmp(argv[i], "asrc=", 5)){ g_asrc_set = 1; g_asrc = !strcmp(eq+1, "browser"); if(g_asrc) g_arate = 48000; }
+          else if(!strncmp(argv[i], "asrc=", 5)){ g_asrc_set = 1; g_asrc = !strcmp(eq+1, "browser") || !strcmp(eq+1, "f6"); if(g_asrc) g_arate = 48000;
+            if(!strcmp(eq+1, "f6")){ g_aconn = 0xF6; g_adev = "input_stereo_1"; } }
           else if(!strncmp(argv[i], "adev=", 5)){ const char *d = eq+1; const char *sl = strrchr(d, '/'); g_audiodev = sl ? sl+1 : d; }
           else if(!strncmp(argv[i], "mme=", 4)){ g_mme_zone = atoi(eq+1); const char *c = strchr(eq+1, ':'); g_mme_out = c ? atoi(c+1) : 0; }
           else if(!strncmp(argv[i], "chroma=", 7)) g_chroma = (atoi(eq+1) >= 4) ? 4 : 2;
