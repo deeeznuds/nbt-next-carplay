@@ -1,0 +1,4 @@
+100000=fr-CA
+1=CarPlay
+2=Phone not connected
+3=CarPlay is running

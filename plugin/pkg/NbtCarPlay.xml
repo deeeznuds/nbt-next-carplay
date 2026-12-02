@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- "CarPlay" entry under Multimedia. Structure of the car-proven Android Auto entry of nbt-android-auto: entry page 10,
+     inert hold states 13..20 (each nested in the previous one), focusEvent 52 to the deepest, 54 to the first. -->
+<pluginApps>
+  <pluginApp applicationType="Multimedia" applicationWeight="200" text="CarPlay">
+    <entryButton id="1" action="2" model="3"/>
+    <actions>
+      <hmiAction id="2" target="10" targetModel="5"/>
+    </actions>
+    <models>
+      <textIdModel id="3" textId="1" preinst="false"/>
+      <textIdModel id="4" textId="2" preinst="false"/>
+      <raIntModel id="5" value="10"/>
+    </models>
+    <events>
+      <focusEvent id="52" target="20"/>
+      <focusEvent id="53" target="10"/>
+      <focusEvent id="54" target="13"/>
+    </events>
+    <hmiStates>
+      <hmiState id="10" textModel="3" text="CarPlay">
+        <components>
+          <label id="11" model="4" text="CarPlay"><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="13" parentId="10" textModel="3" text="CarPlay">
+        <components>
+          <label id="41" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="14" parentId="13" textModel="3" text="CarPlay">
+        <components>
+          <label id="42" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="15" parentId="14" textModel="3" text="CarPlay">
+        <components>
+          <label id="43" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="16" parentId="15" textModel="3" text="CarPlay">
+        <components>
+          <label id="44" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="17" parentId="16" textModel="3" text="CarPlay">
+        <components>
+          <label id="45" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="18" parentId="17" textModel="3" text="CarPlay">
+        <components>
+          <label id="46" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="19" parentId="18" textModel="3" text="CarPlay">
+        <components>
+          <label id="47" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="20" parentId="19" textModel="3" text="CarPlay">
+        <components>
+          <label id="48" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>
