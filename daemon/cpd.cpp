@@ -963,12 +963,40 @@ static void draw_loop(void){
 }
 
 static volatile int g_vready = 0;
+static int window_taken(void){
+    FILE *f = popen(WALCTL " info 2>/dev/null", "r");
+    if(!f) return -1;
+    char line[160]; int seen = 0, any = 0;
+    while(fgets(line, sizeof line, f)){
+        const char *p = strstr(line, "Window id:");
+        if(!p) continue;
+        any = 1;
+        if(atol(p + 10) == (long)WIN_ID) seen = 1;
+    }
+    pclose(f);
+    return any ? seen : -1;
+}
+static void wait_window_free(void){
+    const long t0 = ms_now();
+    int said = 0;
+    for(;;){
+        const int r = window_taken();
+        const long waited = ms_now() - t0;
+        if(r == 0){ printf("start: window %lu is free (waited %ld ms)\n", WIN_ID, waited); fflush(stdout); return; }
+        if(r < 0){ printf("start: the window list could not be read, going on\n"); fflush(stdout); return; }
+        if(!said){ said = 1; printf("start: window %lu is still held by the head unit, waiting\n", WIN_ID); fflush(stdout); }
+        if(waited > 90000){ printf("start: window %lu still held after 90 s, going on\n", WIN_ID); fflush(stdout); return; }
+        if(g_quit) return;
+        usleep(300000);
+    }
+}
 static void *video_thread(void *){
     unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
     if(!vbuf){ g_vready = -1; return 0; }
     if(lock_alive(LOCKF) || lock_alive(LOCKF_TEST)){
         printf("video: window %lu is owned by another cpd/waltest. Stop it first (slay cpd; slay waltest)\n", WIN_ID);
         g_vready = -1; return 0; }
+    wait_window_free();
     kdInitializeNV();
     wal::WalApplicationInterface app; G.app = &app;
     if(gfx_init() < 0){ gfx_fini(); g_vready = -1; return 0; }
@@ -1330,7 +1358,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_fm, NULL); pthread_cond_init(&g_fc, NULL);
     for(int i = 0; i < FQN; i++) g_fq[i] = av_frame_alloc();
     if(pthread_create(&g_vtid, NULL, video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
-    for(int i = 0; i < 100 && !g_vready; i++) usleep(50000);
+    for(int i = 0; i < 2000 && !g_vready && !g_quit; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
