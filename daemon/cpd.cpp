@@ -971,6 +971,7 @@ static void ad_message(unsigned type, const unsigned char *b, int n){
     if(type == 0x0d || (type == 0x0e && !g_ad.name[0])){ ad_copy(g_ad.name, sizeof g_ad.name, (const char *)b, n); changed = 1; }
     else if(type == 0x12) changed = ad_paired(&g_ad, (const char *)b, n);
     else if(type == 0x19) changed = ad_settings(&g_ad, (const char *)b, n);
+    else if(type == 0x2b){ ad_pin(&g_ad, (const char *)b, n); changed = g_ad.pairing; }
     else if(type == 4){ ad_unplugged(&g_ad); changed = 1; }
     const int newlast = strcmp(was, g_ad.last) != 0;
     pthread_mutex_unlock(&g_adm);
@@ -980,7 +981,9 @@ static void ad_message(unsigned type, const unsigned char *b, int n){
 static void ad_command(const char *w){
     static const unsigned zero = 0;
     if(!strcmp(w, "disconnect")) send_msg(0x0f, NULL, 0);
-    else if(!strcmp(w, "pair")){ unsigned c = 1012; send_msg(8, &c, 4); }
+    else if(!strcmp(w, "pair")){ unsigned c = 1012; send_msg(8, &c, 4);
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 1); pthread_mutex_unlock(&g_adm); ad_publish(); }
+    else if(!strcmp(w, "pairstop")){ pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm); ad_publish(); }
     else if(!strcmp(w, "mic=box") || !strcmp(w, "mic=phone")){
         unsigned c = w[4] == 'p' ? 21 : 8; send_msg(8, &c, 4);
         pthread_mutex_lock(&g_adm); g_ad.mic = w[4] == 'p'; pthread_mutex_unlock(&g_adm);
@@ -1420,6 +1423,8 @@ int main(int argc, char **argv){
                           if(hi){ char hx[1000]; int h = 0; for(int i = 4; i < r && h < 900; i++) h += sprintf(hx + h, "%02x", body[i]);
                                   printf("dongle: meta %u hex: %s\n", sub, hx); fflush(stdout); } } }
                 } else if(n_other < 12){ n_other++; printf("dongle: meta %u len %d\n", sub, r); fflush(stdout); }
+            } else if(type == 0x2b){
+                log_text("pairing pin", body, r); ad_message(type, body, r);
             } else if(type == 0x12){
                 log_text("paired list", body, r); ad_message(type, body, r);
             } else if(type == 0x0d || type == 0x0e || type == 0xcc || type == 0x14 || type == 0x19){

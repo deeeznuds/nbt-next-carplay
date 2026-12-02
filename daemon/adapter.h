@@ -12,6 +12,8 @@ struct Adapter {
     char model[24], os[24], mac[18];
     char last[18];
     int mic;
+    int pairing;
+    char pin[12];
     int ndev;
     AdDev dev[AD_MAXDEV];
 };
@@ -65,6 +67,7 @@ static inline void ad_sort_last(Adapter *a){
         return;
     }
 }
+static inline void ad_pair(Adapter *a, int on){ a->pairing = on; a->pin[0] = 0; }
 static inline int ad_settings(Adapter *a, const char *j, int n){
     const char *end = j + n;
     int changed = 0;
@@ -93,6 +96,7 @@ static inline int ad_settings(Adapter *a, const char *j, int n){
         strcpy(a->mac, mac); strcpy(a->last, mac);
         ad_json_str(j, end, "MDModel", a->model, sizeof a->model);
         ad_json_str(j, end, "MDOSVersion", a->os, sizeof a->os);
+        ad_pair(a, 0);
         changed = 1;
     }
     if(changed) ad_sort_last(a);
@@ -115,9 +119,16 @@ static inline int ad_paired(Adapter *a, const char *b, int n){
     ad_sort_last(a);
     return a->ndev > 0;
 }
+static inline void ad_pin(Adapter *a, const char *b, int n){
+    int k = 0;
+    for(int i = 0; i < n && k < (int)sizeof a->pin - 1; i++) if(b[i] >= '0' && b[i] <= '9') a->pin[k++] = b[i];
+    a->pin[k] = 0;
+}
 static inline void ad_unplugged(Adapter *a){ a->model[0] = a->os[0] = a->mac[0] = 0; }
 static inline int ad_render(const Adapter *a, char *out, int cap){
     int k = snprintf(out, cap, "name=%s\nmic=%s\n", a->name, a->mic ? "phone" : "box");
+    if(a->pairing && k < cap) k += snprintf(out + k, cap - k, "pair=1\n");
+    if(a->pairing && a->pin[0] && k < cap) k += snprintf(out + k, cap - k, "pin=%s\n", a->pin);
     if(a->mac[0] && k < cap) k += snprintf(out + k, cap - k, "active=%s|%s|%s\n", a->model, a->os, a->mac);
     for(int i = 0; i < a->ndev && k < cap; i++)
         k += snprintf(out + k, cap - k, "dev=%s|%s|%s\n", a->dev[i].mac, a->dev[i].name, a->dev[i].type);

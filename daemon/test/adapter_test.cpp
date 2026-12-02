@@ -41,6 +41,17 @@ int main(){
     check(ad_paired(&c, two, sizeof two - 1) == 1 && c.ndev == 2 && !strcmp(c.dev[1].name, "MyPhone"), "plain paired list, two devices, separator removed from a name");
     check(ad_paired(&a, raw, sizeof raw - 1) == 0 && a.ndev == 2, "plain list ignored once the settings list is known");
 
+    Adapter e; memset(&e, 0, sizeof e);
+    ad_pair(&e, 1); ad_pin(&e, "12 34\0", 6);
+    ad_render(&e, out, sizeof out);
+    check(strstr(out, "pair=1\n") && strstr(out, "pin=1234\n"), "pairing and PIN shown while pairing");
+    ad_settings(&e, phone, (int)strlen(phone));
+    ad_render(&e, out, sizeof out);
+    check(!strstr(out, "pair=") && !strstr(out, "pin=") && strstr(out, "active="), "pairing ends when a phone connects");
+    ad_pair(&e, 1); ad_pair(&e, 0);
+    ad_render(&e, out, sizeof out);
+    check(!strstr(out, "pair="), "pairing cancelled");
+
     Adapter d; memset(&d, 0, sizeof d);
     const char *bad = "{\"DevList\":[{\"id\":\"not a mac\",\"name\":\"x\"},{\"id\":\"AA:BB:CC:DD:EE:FF\"";
     check(ad_settings(&d, bad, (int)strlen(bad)) == 1 && d.ndev == 1 && !d.dev[0].name[0], "broken JSON does not crash, bad address skipped");
