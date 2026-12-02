@@ -34,6 +34,8 @@
 | `boots` in the plugin folder | Plugin start counter; three short HMI runs in a row switch the plugin off |
 | `/var/carplay_noasrc` | Old audio path (silent track) instead of the browser source |
 | `/var/carplay_f6` | Audio as a main source: connection F6, input `input_stereo_1`, no silent track. Wins over `carplay_noasrc`. The source is taken when CarPlay comes on screen and again after a key CarPlay keeps |
+| `/var/carplay_hw` | Video through the head unit's own H.264 decoder: the daemon starts `/fs/sda0/carplay/nbt_decoder` once per start of the head unit and pipes the stream to it. No rear camera detection in this mode; the plugin hides CarPlay for the parking view |
+| `/var/carplay_hwfail` | Written by the daemon when the decoder stops reading; while it exists the daemon draws in software |
 
 ## Commands
 

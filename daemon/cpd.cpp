@@ -466,6 +466,8 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
+static int g_hw_value = 18;
+#define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static void hw_write(const unsigned char *data, int len){
     const int fd = g_hw_fd;
@@ -475,6 +477,7 @@ static void hw_write(const unsigned char *data, int len){
         if(w > 0){ data += w; len -= w; continue; }
         if(w < 0 && errno == EINTR) continue;
         g_hw_fd = -1; close(fd);
+        { int f = open(HW_FAIL, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(f >= 0) close(f); }
         printf("hw: the decoder stopped reading (%s), no picture until the head unit restarts\n", strerror(errno)); fflush(stdout);
         return;
     }
@@ -1065,6 +1068,7 @@ static void *hw_thread(void *){
     if(!strcmp(g_hw_dummy, "off")) ftouch(HW_DIR "/dummy.off");
     else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
     printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
+    hw_text(HW_DIR "/decoder.stale", "0\n");
     if(hw_pid_alive()){ printf("hw: decoder already running, using it\n"); fflush(stdout); }
     else if(access(HW_DIR "/started", F_OK) == 0){
         printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
@@ -1073,6 +1077,7 @@ static void *hw_thread(void *){
         printf("hw: " HW_BIN " is missing\n"); fflush(stdout);
         g_vready = -1; return 0;
     } else {
+        wait_window_free();
         ftouch(HW_DIR "/started");
         char cmd[512];
         snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
@@ -1087,7 +1092,7 @@ static void *hw_thread(void *){
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     g_hw_fd = fd;
     printf("hw: decoder is reading the stream\n"); fflush(stdout);
-    int shown = -1, live = -1, asked = 0; long last_state = 0;
+    int shown = -1, live = -1, asked = 0; long last_state = 0, value_at = 0;
     unsigned long dropped = 0;
     unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
     while(!g_quit && vbuf){
@@ -1110,7 +1115,10 @@ static void *hw_thread(void *){
         if(d != dropped){ dropped = d; send_key(12); printf("hw: the decoder fell behind, %lu packets dropped, key frame asked\n", d); fflush(stdout); }
         const int l = g_hw_live, want = g_grab && l;
         if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
+            if(want) value_at = ms_now() + 700;
             printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        if(value_at && ms_now() >= value_at){ value_at = 0;
+            char c[48]; snprintf(c, sizeof c, "%lu value %d", WIN_ID, g_hw_value); walctl(c); }
         const long t = ms_now();
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
         if(l && !asked){ asked = 1; send_key(12); }
@@ -1412,6 +1420,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "show=", 5)) g_autoshow = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
+          else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value = atoi(eq+1);
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
@@ -1435,6 +1444,8 @@ int main(int argc, char **argv){
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
+    if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
     if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
     else if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
     if(g_asrc && !g_knob_on){ printf("asrc=browser needs the MOST client: knob=0 ignored\n"); g_knob_on = 1; }
