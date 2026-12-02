@@ -28,6 +28,7 @@ extern "C" {
 #ifndef USB_DESC_ENDPOINT
 #define USB_DESC_ENDPOINT 5
 #endif
+#include "amix.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -188,6 +189,38 @@ static pthread_mutex_t g_am;
 static pthread_t g_atid;
 static int g_athread = 0;
 static unsigned long g_adrop = 0, g_aunder = 0;
+#define ARING2 (1<<19)
+#define APREBUF2 (g_arate * 60 / 1000)
+#define AVOLMAX_S 5.0f
+static unsigned char g_ar2[ARING2];
+static unsigned g_aw2 = 0, g_ard2 = 0;
+static long long g_alt_last = 0;
+static AMix g_mix;
+static void audio_mix(short *dst, unsigned frames, unsigned mainFrames){
+    static short alt[AFRAMES * 2];
+    static int prebuf = 1;
+    const unsigned n = frames > AFRAMES ? AFRAMES : frames;
+    unsigned take = 0;
+    pthread_mutex_lock(&g_am);
+    unsigned avail = (g_aw2 - g_ard2) / 4;
+    if(avail > (unsigned)AMAXLAT){ g_ard2 += (avail - APREBUF2) * 4; avail = APREBUF2; g_adrop++; }
+    if(prebuf && (avail >= (unsigned)APREBUF2 || (avail && now_us() - g_alt_last > 100000))) prebuf = 0;
+    if(!prebuf){
+        take = avail < n ? avail : n;
+        for(unsigned i = 0; i < take * 4; i++) ((unsigned char *)alt)[i] = g_ar2[(g_ard2 + i) & (ARING2 - 1)];
+        g_ard2 += take * 4;
+        if(take < n) prebuf = 1;
+    }
+    amix_run(&g_mix, dst, frames, mainFrames, alt, take);
+    pthread_mutex_unlock(&g_am);
+}
+static void audio_volume(unsigned audioType, float volume, float seconds){
+    if(seconds > AVOLMAX_S) seconds = AVOLMAX_S;
+    pthread_mutex_lock(&g_am);
+    amix_set(&g_mix, audioType == 1 ? 0 : 1, volume, seconds, g_arate);
+    pthread_mutex_unlock(&g_am);
+    printf("audio: stream %u volume %.2f over %.2f s\n", audioType, volume, seconds); fflush(stdout);
+}
 
 typedef struct {
     unsigned reserved0, devType, gapMode, uNumberOfPackages, uSizeOfPackage, uNumChannels,
@@ -252,10 +285,11 @@ static void *audio_thread(void *){
             if(take < frames){ prebuf = 1; g_aunder++; }
         }
         pthread_mutex_unlock(&g_am);
+        audio_mix(tmp, frames, take);
         float *o = (float *)buf;
         for(unsigned f = 0; f < frames; f++){
-            float l = f < take ? tmp[f * 2] / 32768.0f : 0.0f;
-            float r = f < take ? tmp[f * 2 + 1] / 32768.0f : 0.0f;
+            float l = tmp[f * 2] / 32768.0f;
+            float r = tmp[f * 2 + 1] / 32768.0f;
             o[0] = l; o[1] = r;
             for(unsigned c = 2; c < ch; c++) o[c] = 0.0f;
             o += ch;
@@ -310,7 +344,7 @@ static void *audio_thread_browser(void *){
     if(access(AROUTE_FLAG, F_OK) == 0){ printf("audio: route left over from an earlier run, removing it\n"); fflush(stdout); aroute(0); }
     while(!g_quit){
         long long now = now_us();
-        pthread_mutex_lock(&g_am); unsigned avail = (g_aw - g_ard) / 4; pthread_mutex_unlock(&g_am);
+        pthread_mutex_lock(&g_am); unsigned avail = (g_aw - g_ard) / 4 + (g_aw2 - g_ard2) / 4; pthread_mutex_unlock(&g_am);
         if(!g_ar_built && avail > 0 && now - g_alast < 2000000 && now - last_try > 15000000){
             last_try = now;
             int r = aroute(1); if(r == 1) g_ar_built = 1;
@@ -340,6 +374,7 @@ static void *audio_thread_browser(void *){
         }
         pthread_mutex_unlock(&g_am);
         memset(o + take * 4, 0, size - take * 4);
+        audio_mix((short *)o, frames, take);
         int w = a_write(h, buf, size, 0);
         if(w != 0 && errs++ < 6){ printf("audio: Out_Write rc=%d\n", w); fflush(stdout); }
         if(++written == 2){ printf("audio: A2I stream started\n"); fflush(stdout); }
@@ -351,7 +386,7 @@ static void *audio_thread_browser(void *){
     return 0;
 }
 
-static void audio_feed(unsigned decodeType, unsigned char *pcm, int len){
+static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *pcm, int len){
     if(g_audio_off) return;
     int rate = 44100, ch = 2;
     switch(decodeType){
@@ -363,8 +398,9 @@ static void audio_feed(unsigned decodeType, unsigned char *pcm, int len){
         case 7: rate=16000; ch=2; break;
         default: break;
     }
-    static unsigned lastType = 0;
-    if(decodeType != lastType){ printf("audio: stream decodeType=%u (%d Hz, %d ch)\n", decodeType, rate, ch); fflush(stdout); lastType = decodeType; }
+    const int alt = audioType != 1;
+    static unsigned lastType[2];
+    if(decodeType != lastType[alt]){ printf("audio: stream %u decodeType=%u (%d Hz, %d ch)\n", audioType, decodeType, rate, ch); fflush(stdout); lastType[alt] = decodeType; }
     if(!g_athread){
         g_athread = 1;
         if(pthread_create(&g_atid, NULL, g_asrc ? audio_thread_browser : audio_thread, NULL) != 0){ g_athread = 0; g_audio_off = 1; return; }
@@ -376,9 +412,13 @@ static void audio_feed(unsigned decodeType, unsigned char *pcm, int len){
         int loud = 0; for(int i = 0; i < inFrames * ch && !loud; i += 16) if(in[i] > 8 || in[i] < -8) loud = 1;
         if(loud) g_alast = now_us(); }
     int outFrames = (int)((long long)inFrames * g_arate / rate);
+    unsigned char *ring = alt ? g_ar2 : g_ar;
+    const unsigned mask = (alt ? ARING2 : ARING) - 1;
     pthread_mutex_lock(&g_am);
-    unsigned freeb = ARING - (g_aw - g_ard);
+    unsigned *wp = alt ? &g_aw2 : &g_aw;
+    unsigned freeb = mask + 1 - (*wp - (alt ? g_ard2 : g_ard));
     if((unsigned)outFrames*4 > freeb){ g_adrop++; pthread_mutex_unlock(&g_am); return; }
+    if(alt) g_alt_last = now_us();
     for(int o=0;o<outFrames;o++){
         long long pos = (long long)o * rate * 256 / g_arate;
         int i0 = (int)(pos >> 8), fr = (int)(pos & 255);
@@ -390,10 +430,10 @@ static void audio_feed(unsigned decodeType, unsigned char *pcm, int len){
         } else {
             L = R = (short)((in[i0]*(256-fr) + in[i1]*fr) >> 8);
         }
-        unsigned w = g_aw & (ARING-1);
-        g_ar[w] = L & 255; g_ar[(w+1)&(ARING-1)] = (L>>8)&255;
-        g_ar[(w+2)&(ARING-1)] = R & 255; g_ar[(w+3)&(ARING-1)] = (R>>8)&255;
-        g_aw += 4;
+        unsigned w = *wp & mask;
+        ring[w] = L & 255; ring[(w+1)&mask] = (L>>8)&255;
+        ring[(w+2)&mask] = R & 255; ring[(w+3)&mask] = (R>>8)&255;
+        *wp += 4;
     }
     pthread_mutex_unlock(&g_am);
 }
@@ -1240,6 +1280,7 @@ int main(int argc, char **argv){
           else printf("unknown option %s\n", argv[i]);
       }
       argc = n; }
+    amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
     if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
@@ -1330,13 +1371,16 @@ int main(int argc, char **argv){
                 if(!first_video){ first_video = 1; phone = 1; ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
                 vq_push(body + 20, r - 20);
             } else if(type == 7 && r > 12){
-                unsigned decodeType = *(unsigned*)body;
+                unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
                 int payload = r - 12;
-                if(payload > 4) audio_feed(decodeType, body + 12, payload);
+                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout); }
+                else if(payload == 4) audio_volume(audioType, *(float*)(body + 4), *(float*)(body + 12));
+                else if(payload > 4) audio_feed(decodeType, audioType, body + 12, payload);
             } else if(type == 170){
                 send_msg(170, NULL, 0);
             } else if(type == 2){
                 phone = 1; last_prog = time(NULL);
+                pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
                 phone = 0; first_video = 0; last_prog = time(NULL); unlink(F_LIVE);

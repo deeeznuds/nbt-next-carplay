@@ -26,6 +26,8 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 
 - The head unit has no `/dev/snd`. PCM goes through `liba2i_client.so` (A2I shared-memory packages).
 - Default: 48 kHz stereo to `input_stereo_3`, the input of the head unit's "browser" audio source. The source is put on the speakers by asking the car's ConnectionMaster (MOST FBlock 0x03) to build connection 0xB8, and removed after 10 s of silence and on exit.
+- The audio header is `decodeType u32`, `volume float`, `audioType u32`. A 1-byte payload is a command, a 4-byte payload is a volume command (`volume` to reach over `volumeDuration` seconds for that `audioType`), anything longer is PCM.
+- Two streams are mixed: `audioType` 1 (media) and everything else (notifications, navigation, Siri) each have their own buffer and gain. The dongle's volume commands ramp the gain, so media is lowered while the other stream plays. Gains go back to 1 when a phone connects. The mixing maths is in `daemon/amix.h`.
 - Fallback (`/var/carplay_noasrc`): float PCM to `input_multich_0` while a silent track plays in the head unit's own player, with MME output 4 detached from zone 4 while the daemon runs.
 
 ### Controller
@@ -62,4 +64,4 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 
 ## Tests
 
-`./build.sh test` builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
+`./build.sh test` runs the mixer checks (`daemon/test/amix_test.cpp`), then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
