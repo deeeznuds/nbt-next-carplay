@@ -465,6 +465,7 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 #define HW_DIR "/dev/shmem/cpd-hw"
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
+static char g_hw_dummy[16] = "-236";
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static void hw_write(const unsigned char *data, int len){
     const int fd = g_hw_fd;
@@ -479,7 +480,6 @@ static void hw_write(const unsigned char *data, int len){
     }
 }
 static void vq_push(const unsigned char *data, int len){
-    if(g_hw){ hw_write(data, len); return; }
     pthread_mutex_lock(&g_vm);
     if(g_vqt - g_vqh >= VQN){ g_vdropped++; pthread_mutex_unlock(&g_vm); return; }
     VSlot *sl = &g_vq[g_vqt % VQN];
@@ -982,12 +982,40 @@ static void draw_loop(void){
 }
 
 static volatile int g_vready = 0;
+static int window_taken(void){
+    FILE *f = popen(WALCTL " info 2>/dev/null", "r");
+    if(!f) return -1;
+    char line[160]; int seen = 0, any = 0;
+    while(fgets(line, sizeof line, f)){
+        const char *p = strstr(line, "Window id:");
+        if(!p) continue;
+        any = 1;
+        if(atol(p + 10) == (long)WIN_ID) seen = 1;
+    }
+    pclose(f);
+    return any ? seen : -1;
+}
+static void wait_window_free(void){
+    const long t0 = ms_now();
+    int said = 0;
+    for(;;){
+        const int r = window_taken();
+        const long waited = ms_now() - t0;
+        if(r == 0){ printf("start: window %lu is free (waited %ld ms)\n", WIN_ID, waited); fflush(stdout); return; }
+        if(r < 0){ printf("start: the window list could not be read, going on\n"); fflush(stdout); return; }
+        if(!said){ said = 1; printf("start: window %lu is still held by the head unit, waiting\n", WIN_ID); fflush(stdout); }
+        if(waited > 90000){ printf("start: window %lu still held after 90 s, going on\n", WIN_ID); fflush(stdout); return; }
+        if(g_quit) return;
+        usleep(300000);
+    }
+}
 static void *video_thread(void *){
     unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
     if(!vbuf){ g_vready = -1; return 0; }
     if(lock_alive(LOCKF) || lock_alive(LOCKF_TEST)){
         printf("video: window %lu is owned by another cpd/waltest. Stop it first (slay cpd; slay waltest)\n", WIN_ID);
         g_vready = -1; return 0; }
+    wait_window_free();
     kdInitializeNV();
     wal::WalApplicationInterface app; G.app = &app;
     if(gfx_init() < 0){ gfx_fini(); g_vready = -1; return 0; }
@@ -1034,7 +1062,9 @@ static void *hw_thread(void *){
     if(!fifo){ printf("hw: no place for the stream pipe, stopping\n"); fflush(stdout); g_vready = -1; return 0; }
     printf("hw: stream pipe %s\n", fifo); fflush(stdout);
     ftouch(HW_DIR "/hidden");
-    if(access("/var/carplay_hwdummy", F_OK) != 0) ftouch(HW_DIR "/dummy.off");
+    if(!strcmp(g_hw_dummy, "off")) ftouch(HW_DIR "/dummy.off");
+    else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
+    printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
     if(hw_pid_alive()){ printf("hw: decoder already running, using it\n"); fflush(stdout); }
     else if(access(HW_DIR "/started", F_OK) == 0){
         printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
@@ -1058,7 +1088,26 @@ static void *hw_thread(void *){
     g_hw_fd = fd;
     printf("hw: decoder is reading the stream\n"); fflush(stdout);
     int shown = -1, live = -1, asked = 0; long last_state = 0;
-    while(!g_quit){
+    unsigned long dropped = 0;
+    unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
+    while(!g_quit && vbuf){
+        int len = 0;
+        pthread_mutex_lock(&g_vm);
+        if(g_vqh == g_vqt){
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 30000000; if(ts.tv_nsec >= 1000000000){ ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+            pthread_cond_timedwait(&g_vc, &g_vm, &ts);
+        }
+        if(g_vqh != g_vqt){
+            VSlot *sl = &g_vq[g_vqh % VQN];
+            len = sl->len > BODYMAX ? BODYMAX : sl->len;
+            memcpy(vbuf, sl->buf, len);
+            g_vqh++; g_vdepth = (int)(g_vqt - g_vqh);
+        }
+        const unsigned long d = g_vdropped;
+        pthread_mutex_unlock(&g_vm);
+        if(len) hw_write(vbuf, len);
+        if(d != dropped){ dropped = d; send_key(12); printf("hw: the decoder fell behind, %lu packets dropped, key frame asked\n", d); fflush(stdout); }
         const int l = g_hw_live, want = g_grab && l;
         if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
             printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
@@ -1066,8 +1115,8 @@ static void *hw_thread(void *){
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
         if(l && !asked){ asked = 1; send_key(12); }
         if(!l) asked = 0;
-        usleep(200000);
     }
+    free(vbuf);
     ftouch(HW_DIR "/hidden");
     hw_text(HW_DIR "/state", "state=stopped\n");
     return 0;
@@ -1362,6 +1411,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "flip=", 5)) g_flip = atoi(eq+1) & 3;
           else if(!strncmp(argv[i], "show=", 5)) g_autoshow = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
+          else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
@@ -1417,7 +1467,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_fm, NULL); pthread_cond_init(&g_fc, NULL);
     for(int i = 0; i < FQN; i++) g_fq[i] = av_frame_alloc();
     if(pthread_create(&g_vtid, NULL, g_hw ? hw_thread : video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
-    for(int i = 0; i < 100 && !g_vready; i++) usleep(50000);
+    for(int i = 0; i < 2000 && !g_vready && !g_quit; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
