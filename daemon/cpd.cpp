@@ -462,7 +462,25 @@ static pthread_t g_vtid;
 static volatile int g_vdepth = 0;
 static unsigned long g_vdropped = 0, g_vskipped = 0;
 
+#define HW_DIR "/dev/shmem/cpd-hw"
+#define HW_FIFO HW_DIR "/h264"
+#define HW_BIN "/fs/sda0/carplay/nbt_decoder"
+static int g_hw = 0;
+static volatile int g_hw_fd = -1, g_hw_live = 0;
+static void hw_write(const unsigned char *data, int len){
+    const int fd = g_hw_fd;
+    if(fd < 0) return;
+    while(len > 0){
+        const int w = (int)write(fd, data, len);
+        if(w > 0){ data += w; len -= w; continue; }
+        if(w < 0 && errno == EINTR) continue;
+        g_hw_fd = -1; close(fd);
+        printf("hw: the decoder stopped reading (%s), no picture until the head unit restarts\n", strerror(errno)); fflush(stdout);
+        return;
+    }
+}
 static void vq_push(const unsigned char *data, int len){
+    if(g_hw){ hw_write(data, len); return; }
     pthread_mutex_lock(&g_vm);
     if(g_vqt - g_vqh >= VQN){ g_vdropped++; pthread_mutex_unlock(&g_vm); return; }
     VSlot *sl = &g_vq[g_vqt % VQN];
@@ -651,9 +669,11 @@ static int gfx_init(void){
     return 0;
 }
 static void session_hide(void){
+    if(g_hw) return;
     if(G.shown_win){ walctl("1024 visible 0"); walctl("zorder 1024 1024"); G.shown_win = 0; }
 }
 static void session_show(void){
+    if(g_hw) return;
     if(!G.shown_win && !g_cam_active){ walctl("zorder 1024 100"); walctl("1024 visible 1"); G.shown_win = 1; }
 }
 static void gfx_fini(void){
@@ -986,6 +1006,63 @@ static void *video_thread(void *){
     return 0;
 }
 
+static int hw_pid_alive(void){
+    char b[24]; int fd = open(HW_DIR "/pid", O_RDONLY);
+    if(fd < 0) return 0;
+    int n = read(fd, b, sizeof b - 1); close(fd);
+    if(n <= 0) return 0;
+    b[n] = 0;
+    const int pid = atoi(b);
+    return pid > 1 && kill(pid, 0) == 0;
+}
+static void hw_text(const char *path, const char *text){
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, text, strlen(text)) < 0){}
+    close(fd);
+}
+static void *hw_thread(void *){
+    { char b[32]; int fd = open(LOCKF, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if(fd >= 0){ int n = snprintf(b, sizeof b, "%d\n", (int)getpid()); if(write(fd, b, n) != n){} close(fd); } }
+    mkdir(HW_DIR, 0755);
+    mkfifo(HW_FIFO, 0600);
+    ftouch(HW_DIR "/hidden");
+    if(access("/var/carplay_hwdummy", F_OK) != 0) ftouch(HW_DIR "/dummy.off");
+    if(hw_pid_alive()){ printf("hw: decoder already running, using it\n"); fflush(stdout); }
+    else if(access(HW_DIR "/started", F_OK) == 0){
+        printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
+        g_vready = 1; return 0;
+    } else if(access(HW_BIN, X_OK) != 0){
+        printf("hw: " HW_BIN " is missing\n"); fflush(stdout);
+        g_vready = -1; return 0;
+    } else {
+        ftouch(HW_DIR "/started");
+        const int rc = system("cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
+                              " --input " HW_FIFO " --size 1280x480 --fps 30 --hw </dev/null >>" HW_DIR "/decoder.log 2>&1 & echo $! > " HW_DIR "/pid");
+        printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
+    }
+    g_vready = 1;
+    int fd = -1;
+    while(!g_quit && fd < 0){ fd = open(HW_FIFO, O_WRONLY | O_NONBLOCK); if(fd < 0) usleep(200000); }
+    if(fd < 0) return 0;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    g_hw_fd = fd;
+    printf("hw: decoder is reading the stream\n"); fflush(stdout);
+    int shown = -1, live = -1, asked = 0; long last_state = 0;
+    while(!g_quit){
+        const int l = g_hw_live, want = g_grab && l;
+        if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
+            printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        const long t = ms_now();
+        if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
+        if(l && !asked){ asked = 1; send_key(12); }
+        if(!l) asked = 0;
+        usleep(200000);
+    }
+    ftouch(HW_DIR "/hidden");
+    hw_text(HW_DIR "/state", "state=stopped\n");
+    return 0;
+}
 #define CMDFILE "/dev/shmem/cpd.cmd"
 static const struct { const char *name; unsigned code; } g_keys[] = {
     {"left",100},{"right",101},{"seldown",104},{"selup",105},{"back",106},{"up",113},{"down",114},
@@ -1275,6 +1352,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "chroma=", 7)) g_chroma = (atoi(eq+1) >= 4) ? 4 : 2;
           else if(!strncmp(argv[i], "flip=", 5)) g_flip = atoi(eq+1) & 3;
           else if(!strncmp(argv[i], "show=", 5)) g_autoshow = atoi(eq+1) != 0;
+          else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
@@ -1329,7 +1407,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_vm, NULL); pthread_cond_init(&g_vc, NULL);
     pthread_mutex_init(&g_fm, NULL); pthread_cond_init(&g_fc, NULL);
     for(int i = 0; i < FQN; i++) g_fq[i] = av_frame_alloc();
-    if(pthread_create(&g_vtid, NULL, video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
+    if(pthread_create(&g_vtid, NULL, g_hw ? hw_thread : video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
     for(int i = 0; i < 100 && !g_vready; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
@@ -1384,7 +1462,7 @@ int main(int argc, char **argv){
             if(!got_msg){ got_msg = 1; t_first = time(NULL);
                 printf("dongle: first message (type %u) %ld s after open\n", type, (long)(t_first - t_sess)); fflush(stdout); }
             if(type == 6 && r > 20){
-                if(!first_video){ first_video = 1; phone = 1; ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
+                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
                 vq_push(body + 20, r - 20);
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
@@ -1399,7 +1477,7 @@ int main(int argc, char **argv){
                 pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
-                phone = 0; first_video = 0; last_prog = time(NULL); unlink(F_LIVE);
+                phone = 0; first_video = 0; g_hw_live = 0; last_prog = time(NULL); unlink(F_LIVE);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1431,7 +1509,7 @@ int main(int argc, char **argv){
             }
         }
 
-        unlink(F_LIVE);
+        g_hw_live = 0; unlink(F_LIVE);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);
         session_hide();
