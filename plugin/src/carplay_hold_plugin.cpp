@@ -326,32 +326,6 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
     }
     return true;
 }
-// Survey of the car data the HMI offers (for the cluster dashboard): every change of the properties below goes to
-// /dev/shmem/cpd-cds.log, at most one line per property and second, 200 KB at most. Off with a file 'nocdslog'.
-struct CdsSlot { const char* name; long long lastMs; char last[120]; };
-CdsSlot g_cdsSlots[]={
-    {"engine.temperature",0,{0}},{"engine.RPMSpeed",0,{0}},{"engine.torque",0,{0}},{"engine.info",0,{0}},{"engine.status",0,{0}},
-    {"engine.consumption",0,{0}},{"engine.powerclass",0,{0}},{"sensors.battery",0,{0}},{"sensors.fuel",0,{0}},
-    {"sensors.temperatureExterior",0,{0}},{"sensors.temperatureInterior",0,{0}},{"driving.gear",0,{0}},{"driving.speedActual",0,{0}},
-    {"driving.acceleratorPedal",0,{0}},{"driving.acceleration",0,{0}},{"driving.mode",0,{0}},{"driving.shiftIndicator",0,{0}},
-    {"driving.averageConsumption",0,{0}},{"climate.ACSystemTemperatures",0,{0}},{"vehicle.units",0,{0}},{"controls.headlights",0,{0}}};
-long g_cdsBytes=0;
-bool onCdsLog(void* self,const bmw::BasicString<unsigned short>& v) {
-    CdsSlot* sl=static_cast<CdsSlot*>(self);
-    const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);
-    char text[120]; size_t n=0;
-    while(p&&p[n]&&n<sizeof(text)-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
-    text[n]=0;
-    const long long tm=now_ms();
-    if(strcmp(text,sl->last)==0||tm-sl->lastMs<1000||g_cdsBytes>200000)return true;
-    sl->lastMs=tm;strcpy(sl->last,text);
-    int fd=open("/dev/shmem/cpd-cds.log",O_WRONLY|O_CREAT|O_APPEND,0644);
-    if(fd<0)return true;
-    char line[200]; int l=snprintf(line,sizeof(line),"%lld.%03lld %s = %s\n",tm/1000,tm%1000,sl->name,text);
-    if(l>0&&write(fd,line,(size_t)l)>0)g_cdsBytes+=l;
-    close(fd);
-    return true;
-}
 class CdsSubscribe : public bmw::Runnable {
 public:
     bmw::PluginApp* app;
@@ -367,16 +341,6 @@ public:
         bmw::CdsDelegate d={app,&onPdc};
         fn(app,name,0,d);
         plog("parking sensors: CDS handler for sensors.PDCStatus registered");
-        char np[160]; snprintf(np,sizeof(np),"%s/nocdslog",kDir);
-        if(access(np,F_OK)!=0){
-            unlink("/dev/shmem/cpd-cds.log");g_cdsBytes=0;
-            for(unsigned i=0;i<sizeof(g_cdsSlots)/sizeof(g_cdsSlots[0]);++i){
-                bmw::BasicString<char> nm(g_cdsSlots[i].name);
-                bmw::CdsDelegate dl={&g_cdsSlots[i],&onCdsLog};
-                fn(app,nm,0,dl);
-            }
-            plog("car data survey: handlers registered",(int)(sizeof(g_cdsSlots)/sizeof(g_cdsSlots[0])));
-        }
     }
 };
 CdsSubscribe g_cds;

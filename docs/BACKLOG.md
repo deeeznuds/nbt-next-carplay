@@ -1,0 +1,22 @@
+# Backlog
+
+## Known problems
+
+- **NO VIDEO and reboot on some starts.** The plugin starts `cpd` about 12 s after the HMI loads, sometimes while Early Video still owns window 1024. The daemon takes the window over; when Early Video shuts down 10 to 30 s later, the driver dies. Fix: the daemon must wait until window 1024 is free (`WalControl info` lists the windows) before creating it. Needs the output of `WalControl info` from the car first.
+- **Menu entry does not always open CarPlay, BACK can drop out of CarPlay.** The plugin has two focus events, so about 22 moves per HMI start, and BACK is "history back" for the HMI. Fixed in the branch with daemon hold6 and plugin v6, not tested on the car yet.
+- **Volume cannot be turned down to 0** with the browser audio source.
+- **CarPlay appears late after the head unit wakes.**
+
+## Open work
+
+- Disabled state and busy ring for the "Open CarPlay" button: needs `libAppFramework.A.so` and `libCoreFramework.A.so` from this head unit to check `PluginApp::setProperty`.
+- Stock microphone with its processing for Siri and calls. Lowest priority.
+- Track, artist and album from the dongle (it sends them) to the head unit, so the factory audio views show the real track.
+- More dongle features: calls, dark / light theme, launching Maps / Music / Phone from NAV / MEDIA / COM, car GPS to the phone, listing and forgetting paired phones.
+- Distribution to testers: binding to a VIN or hardware allow-list, a pre-install checker with backup and rollback, an installer app.
+
+## Tried and dropped
+
+- **Hardware H.264 decoding (Cinemo + MSVDX through MME).** The control path works on `/dev/mme/zone4` (connect, new track session with a valid SQL statement, set track session, play file to output 5), but playing rebooted the head unit every time with no picture and no sound. Dropped; every further attempt has to be worked out offline first.
+- **NBT-AAD's video path** (mm-renderer, QNX Screen, LayerManager) exists on NBT Evo only. This head unit has WalServer and io-media-cinemo instead.
+- **Quarter-resolution chroma** to save upload time: rejected for picture quality.

@@ -1,21 +1,39 @@
 # nbt-next-carplay
 
-Apple CarPlay на штатной голове BMW NBT (не EVO) через свисток Carlinkit CPC200-CCPA: картинка на штатном экране, звук через голову, управление шайбой iDrive и кнопками руля.
+Apple CarPlay on the factory BMW NBT head unit (the original NBT, not NBT Evo) through a Carlinkit CPC200-CCPA dongle: picture on the factory display, sound through the head unit, control with the iDrive controller and the steering wheel.
 
-## Состав
+## Layout
 
-| Путь | Что это |
+| Path | Content |
 |---|---|
-| `daemon/` | Демон `cpd`: видео, звук, шайба |
-| `plugin/` | Плагин интерфейса головы: пункт «CarPlay» в «Мультимедиа» и блокировка шайбы для меню BMW |
-| `build.sh` | Сборка и тесты |
+| `daemon/` | `cpd`: video, audio and controller daemon |
+| `plugin/` | HMI plugin: the "CarPlay" entry under Multimedia, keeps the BMW menus from reacting to the controller |
+| `build.sh` | Build and tests |
+| `docs/` | Architecture, head unit notes, backlog |
 
-## Сборка
+## Build
 
-Нужен репозиторий `nbt-toolchain` рядом с этим (или путь в переменной `NBT_TC`), плюс `python3`, `clang`, `ld.lld`, `g++`.
+Needs the `nbt-toolchain` repository next to this one (or its path in `NBT_TC`), plus `python3`, `clang`, `ld.lld` and `g++`.
 
 ```
 ./build.sh daemon    # out/cpd
 ./build.sh plugin    # out/NbtCarPlay.tar
-./build.sh test      # сценарии плагина на стенде
+./build.sh test      # plugin scenarios on the host
 ```
+
+## Controls in CarPlay
+
+| Control | Action |
+|---|---|
+| Turn the controller | Previous / next element |
+| Push the controller | Select |
+| Tilt | Up, down, left, right |
+| BACK | Back; held 0.7 s: CarPlay home |
+| MEDIA | Play / pause |
+| COM | Siri |
+| MENU, OPTION, NAV, MAP | Leave to the BMW menu |
+| Steering wheel roller | Next / previous track |
+
+## Licence note
+
+The plugin is derived from nbt-android-auto and NBT-AAD, both under PolyForm Noncommercial 1.0.0. Their notices at the top of the plugin source must stay.

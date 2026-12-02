@@ -1,62 +1,37 @@
-# Правила для Claude
+# Rules for Claude
 
-Проект: Apple CarPlay на штатной голове BMW NBT (не EVO) через свисток Carlinkit CPC200-CCPA.
-Владелец — Алишер. Отвечать на русском.
+Owner: Alisher. Talk to him in Russian. Code, commit messages and every document in this repository are in English.
 
-## Общение
+## Working style
 
-- Коротко и по делу. Ответ или команда плюс одна строка «почему». Без воды, без перечисления рисков, без пересказа уже известного.
-- Не писать, что задача сложная или долгая. Брать и делать.
-- Перед любой работой: план и ждать «ок». Ничего не делать до подтверждения. Делать ровно то, что попросили, не расширять задачу.
-- Открытые вопросы (названия кнопок, поведение, значения по умолчанию) не решать самому, спрашивать.
-- Если что-то в просьбе непонятно, спросить сразу одним вопросом, а не догадываться.
-- После задачи короткий отчёт, не простыня.
-- Не перечитывать старые логи и контекст без необходимости.
+- Short and to the point: the answer or the command plus one line of why. No filler, no lists of risks unless asked.
+- Never say a task is hard or long. Just do it.
+- Plan first, then wait for "ок". Do exactly what was asked and nothing more.
+- Do not decide open questions (key behaviour, labels, defaults). Ask. If a request is unclear, ask one question at once instead of guessing.
+- Finish with a short report.
 
-## Код
+## Code
 
-- В `.cpp` демона и плагина никаких комментариев. Исключение: строки лицензии в начале плагина, они обязательны.
-- Без костылей и магических чисел.
-- Рабочая версия демона всегда остаётся для отката. Эксперименты только в отдельных ветках. Что вливать в `main`, решает Алишер.
-- Изменения только через ветку и пул-реквест, в `main` напрямую не пушить.
-- Перед пул-реквестом: `./build.sh all` и `./build.sh test` без ошибок.
+- No comments in the daemon and plugin `.cpp` files. The licence lines at the top of the plugin are the only exception.
+- `main` is what runs in the car and is the rollback. Experiments live in branches; the owner decides what is merged.
+- Changes go through a branch and a pull request. Never push to `main`.
+- Before a pull request: `./build.sh all` and `./build.sh test` must pass.
 
-## Голова: безопасность
+## Head unit safety
 
-Доступа к голове у Claude нет. Все команды на голове выполняет Алишер через `ssh nbt` и присылает вывод.
+Claude has no access to the head unit. The owner runs every command through `ssh nbt` and sends the output back.
 
-- Не давать на голову ничего непроверенного, что может её перезагрузить. Любой пробник сначала выверяется оффлайн и обязан останавливаться на первой ошибке.
-- К каждой команде, которая запускает процесс на голове, прикладывать команду остановки, например `ssh nbt 'slay cpd'`. Ctrl+C процесс на голове не останавливает.
-- Никогда не запускать второй экземпляр `cpd`: два процесса на одном окне роняют голову. Перед запуском всегда `slay cpd`.
-- Не использовать `shutdown -S reboot`. Перезапуск головы только через сон машины.
-- Маршрутизацию звука MME вслепую не трогать. Разрешены только `detach 4 4` и `attach 4 4`.
-- `mmecli` по SSH виснет, не использовать.
-- После перезагрузки `/fs/sda0` только для чтения: перед установкой `mount -uw /fs/sda0`.
-- Файлы плагина не распаковывать поверх загруженной библиотеки на работающем интерфейсе и не создавать вторую папку с манифестом внутри `Plugins`.
-- Плагин подхватывается только после сна головы.
+- Nothing unverified goes to the head unit if it could reboot it. A probe is checked offline first and must stop at the first error.
+- Every command that starts a process on the head unit comes with the command that stops it, for example `ssh nbt 'slay cpd'`. Ctrl+C does not stop a process there.
+- Never start a second `cpd`: two processes on one window take the head unit down. Always `slay cpd` first.
+- Never use `shutdown -S reboot`. The head unit restarts only by letting the car sleep.
+- Do not touch MME audio routing blindly. Only `detach 4 4` and `attach 4 4` are allowed. Do not use `mmecli` over SSH, it hangs.
+- Never unpack plugin files over the loaded library while the HMI runs, and never create a second folder with a manifest inside `Plugins`.
 
-## Железо и пути
+## Where things are
 
-- BMW F15 X5, голова NBT (ID4, QNX 6.5.0, x86 Intel Atom, графика NVIDIA через WalServer). Экран 1280×480, не сенсорный, управление шайбой iDrive.
-- Демон: `/fs/sda0/carplay/cpd`, предыдущая версия рядом как `cpd.prev`.
-- Плагин: `/var/opt/hmi/data/rw/Plugins/NbtCarPlay/`.
-- Автозапуск: `/opt/sys/bin/customer.sh`, лог `/var/carplay.log`. Плагин тоже запускает `cpd` сам.
-- Выключатели: `/var/carplay_off` (не запускать демон), файл `off` в папке плагина (плагин выключен), `/var/carplay_noasrc` (старый звук через трек тишины).
-- Логи в ОЗУ: `/dev/shmem/cpd.log`, `/dev/shmem/cpd-plugin.log`.
-- Для работы плагина в машине закодировано `A4A_REMOTE_APPS` и `REMOTE_HMI` = aktiv.
+- `docs/ARCHITECTURE.md`: how the daemon and the plugin work.
+- `docs/HEAD-UNIT.md`: hardware, paths, switches, install and rollback.
+- `docs/BACKLOG.md`: known problems and open work.
 
-## Как устроено
-
-- `daemon/cpd.cpp`: читает видео и звук со свистка по USB, декодирует H.264 (ffmpeg), рисует в своём окне WalServer 1024, слушает шайбу и руль по MOST и шлёт команды в CarPlay.
-- `plugin/`: страница «CarPlay» в меню «Мультимедиа». Пока iDrive стоит на её странице удержания, демон показывает картинку и забирает шайбу. Общаются файлами в `/dev/shmem`: `cpd-live`, `cpd-hold`, `cpd-leave`, `cpd-rehold`, `cpd-show`.
-- Голова выполняет каждую команду перехода плагина не больше 11 раз за включение (строка `FocusEvent counter > 10` в `HmiMain3D`).
-
-## Сборка
-
-Нужен репозиторий `nbt-toolchain` рядом или путь к нему в `NBT_TC`.
-
-```
-./build.sh daemon    # out/cpd
-./build.sh plugin    # out/NbtCarPlay.tar
-./build.sh test      # сценарии плагина на стенде
-```
+Keep this file short. Facts about the project go to `docs/`, not here.

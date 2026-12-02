@@ -3,7 +3,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TC="${NBT_TC:-$ROOT/../nbt-toolchain}"
 OUT="$ROOT/out"
-[ -x "$TC/qcc.sh" ] || { echo "тулчейн не найден: $TC (задай NBT_TC)"; exit 1; }
+[ -x "$TC/qcc.sh" ] || { echo "toolchain not found: $TC (set NBT_TC)"; exit 1; }
 mkdir -p "$OUT"
 
 daemon() {
@@ -13,7 +13,7 @@ daemon() {
         "$TC/wal/libwal_nvidia.so" "$TC/wal/libKD.so" "$TC/wal/libGLESv2_CM.so" "$TC/wal/libEGL.so" \
         -lusbdi -lm -Wl,--unresolved-symbols=ignore-in-shared-libs
     strip -o "$OUT/cpd" "$OUT/cpd.debug"
-    echo "готово: $OUT/cpd"
+    echo "built: $OUT/cpd"
 }
 
 plugin() {
@@ -25,7 +25,7 @@ plugin() {
     cp "$ROOT/plugin/pkg/NbtCarPlay.manifest" "$ROOT/plugin/pkg/NbtCarPlay.xml" "$ROOT/plugin/pkg/NbtCarPlay_ALL_Images.zip" "$P/"
     (cd "$ROOT/plugin/texts" && python3 -m zipfile -c "$P/NbtCarPlay_ALL_Texts.zip" *.txt)
     (cd "$P" && tar cf "$OUT/NbtCarPlay.tar" NbtCarPlay.manifest NbtCarPlay.xml NbtCarPlay_ALL_Images.zip NbtCarPlay_ALL_Texts.zip libNbtCarPlay.so)
-    echo "готово: $OUT/NbtCarPlay.tar"
+    echo "built: $OUT/NbtCarPlay.tar"
 }
 
 plugin_test() {
@@ -40,5 +40,5 @@ case "$1" in
     plugin) plugin ;;
     test) plugin_test ;;
     all) daemon; plugin ;;
-    *) echo "использование: $0 daemon|plugin|test|all"; exit 1 ;;
+    *) echo "usage: $0 daemon|plugin|test|all"; exit 1 ;;
 esac
