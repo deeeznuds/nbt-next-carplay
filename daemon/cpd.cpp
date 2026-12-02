@@ -1054,6 +1054,35 @@ static void hw_text(const char *path, const char *text){
     if(write(fd, text, strlen(text)) < 0){}
     close(fd);
 }
+static volatile int g_hw_nudge = 0;
+static volatile long g_hw_idle_ms = 0;
+static int g_hw_show_s = 45;
+static void *hw_ctl_thread(void *){
+    int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, value_at = 0, nudged = 0;
+    while(!g_quit){
+        const long t = ms_now();
+        const int l = g_hw_live, open_gate = t >= g_hw_show_s * 1000L;
+        if(l && !open_gate && !gate_said){ gate_said = 1; printf("hw: picture held until %d s after the start of the head unit\n", g_hw_show_s); fflush(stdout); }
+        if(l && open_gate && !live_file){ live_file = 1; ftouch(F_LIVE); }
+        if(!l) live_file = 0;
+        const int want = g_grab && l && open_gate;
+        if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
+            if(want && g_hw_value >= 0) value_at = t + 700;
+            printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        if(value_at && t >= value_at){ value_at = 0;
+            char c[160]; snprintf(c, sizeof c, WALCTL " %lu value %d >/dev/null 2>&1 &", WIN_ID, g_hw_value);
+            if(system(c) != 0){} }
+        if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
+        if(l && !asked){ asked = 1; send_key(12); }
+        if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
+        if(!l) asked = 0;
+        if(l && !stall_said && t - g_hw_idle_ms > 10000){ stall_said = 1;
+            { int f = open(HW_FAIL, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(f >= 0) close(f); }
+            printf("hw: the decoder has not kept up for 10 s, the next start of the head unit uses the CPU decoder\n"); fflush(stdout); }
+        usleep(50000);
+    }
+    return 0;
+}
 static void *hw_thread(void *){
     { char b[32]; int fd = open(LOCKF, O_WRONLY | O_CREAT | O_TRUNC, 0644);
       if(fd >= 0){ int n = snprintf(b, sizeof b, "%d\n", (int)getpid()); if(write(fd, b, n) != n){} close(fd); } }
@@ -1098,13 +1127,15 @@ static void *hw_thread(void *){
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     g_hw_fd = fd;
     printf("hw: decoder is reading the stream\n"); fflush(stdout);
-    int shown = -1, live = -1, asked = 0; long last_state = 0, value_at = 0, nudged = 0;
+    g_hw_nudge = nudge; g_hw_idle_ms = ms_now();
+    pthread_t ctl; const int have_ctl = pthread_create(&ctl, 0, hw_ctl_thread, 0) == 0;
     unsigned long dropped = 0;
     unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
     while(!g_quit && vbuf){
         int len = 0;
         pthread_mutex_lock(&g_vm);
         if(g_vqh == g_vqt){
+            g_hw_idle_ms = ms_now();
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 30000000; if(ts.tv_nsec >= 1000000000){ ts.tv_sec++; ts.tv_nsec -= 1000000000; }
             pthread_cond_timedwait(&g_vc, &g_vm, &ts);
@@ -1119,20 +1150,8 @@ static void *hw_thread(void *){
         pthread_mutex_unlock(&g_vm);
         if(len) hw_write(vbuf, len);
         if(d != dropped){ dropped = d; send_key(12); printf("hw: the decoder fell behind, %lu packets dropped, key frame asked\n", d); fflush(stdout); }
-        const int l = g_hw_live, want = g_grab && l;
-        if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
-            if(want) value_at = ms_now() + 700;
-            printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
-        if(value_at && ms_now() >= value_at && g_hw_value < 0) value_at = 0;
-        if(value_at && ms_now() >= value_at){ value_at = 0;
-            char c[160]; snprintf(c, sizeof c, WALCTL " %lu value %d >/dev/null 2>&1 &", WIN_ID, g_hw_value);
-            if(system(c) != 0){} }
-        const long t = ms_now();
-        if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
-        if(l && !asked){ asked = 1; send_key(12); }
-        if(nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
-        if(!l) asked = 0;
     }
+    if(have_ctl) pthread_join(ctl, 0);
     free(vbuf);
     ftouch(HW_DIR "/hidden");
     hw_text(HW_DIR "/state", "state=stopped\n");
@@ -1430,6 +1449,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
           else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
@@ -1541,7 +1561,7 @@ int main(int argc, char **argv){
             if(!got_msg){ got_msg = 1; t_first = time(NULL);
                 printf("dongle: first message (type %u) %ld s after open\n", type, (long)(t_first - t_sess)); fflush(stdout); }
             if(type == 6 && r > 20){
-                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
+                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; if(!g_hw) ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
                 vq_push(body + 20, r - 20);
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
