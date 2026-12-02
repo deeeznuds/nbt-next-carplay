@@ -184,6 +184,8 @@ static const char *g_adev = "input_stereo_3";
 #define AROUTE_FLAG "/dev/shmem/cpd-aroute"
 static volatile long long g_alast = 0;
 static volatile int g_ar_built = 0;
+static volatile long long g_ar_want = 0;
+static int g_grab = 0;
 static int aroute(int build);
 static unsigned char g_ar[ARING];
 static unsigned g_aw = 0, g_ard = 0;
@@ -347,11 +349,20 @@ static void *audio_thread_browser(void *){
     while(!g_quit){
         long long now = now_us();
         pthread_mutex_lock(&g_am); unsigned avail = (g_aw - g_ard) / 4 + (g_aw2 - g_ard2) / 4; pthread_mutex_unlock(&g_am);
-        if(!g_ar_built && avail > 0 && now - g_alast < 2000000 && now - last_try > 15000000){
+        const int mainsrc = g_aconn == 0xF6;
+        const long long want = g_ar_want;
+        if(mainsrc && want && now >= want){
+            g_ar_want = 0;
+            if(g_grab){
+                last_try = now;
+                int r = aroute(1); if(r == 1) g_ar_built = 1;
+                printf("audio: CarPlay on screen, source 0x%02X %s\n", g_aconn, r == 1 ? "granted" : r < 0 ? "REFUSED by the car" : "not answered"); fflush(stdout);
+            }
+        } else if(!g_ar_built && (!mainsrc || g_grab) && avail > 0 && now - g_alast < 2000000 && now - last_try > 15000000){
             last_try = now;
             int r = aroute(1); if(r == 1) g_ar_built = 1;
             printf("audio: source 0x%02X %s\n", g_aconn, r == 1 ? "granted" : r < 0 ? "REFUSED by the car" : "not answered"); fflush(stdout);
-        } else if(g_ar_built && now - g_alast > (long long)AROUTE_IDLE_S * 1000000 && now - last_try > 5000000){
+        } else if(!mainsrc && g_ar_built && now - g_alast > (long long)AROUTE_IDLE_S * 1000000 && now - last_try > 5000000){
             last_try = now;
             if(aroute(0) == 1){ g_ar_built = 0; printf("audio: silent for %d s, source 0x%02X removed\n", AROUTE_IDLE_S, g_aconn); fflush(stdout); }
         }
@@ -503,7 +514,6 @@ static int g_fbo = 1;
 static int g_vthreads = 1;
 static int g_gsplit = 1;
 static int g_autoshow = 1;
-static int g_grab = 0;
 static int g_wcretry = 5;
 #define F_LIVE   "/dev/shmem/cpd-live"
 #define F_HOLD   "/dev/shmem/cpd-hold"
@@ -998,7 +1008,7 @@ static void *cmd_thread(void *){
         {
             int want = access(F_HOLD, F_OK) == 0;
             if(want != g_grab){ g_grab = want; if(!want){ long t = ms_now(); g_grab_off_ms = t; if(g_cam_active && t - g_leave_ms > 3000) g_cam_resume = 1; }
-                if(want) session_show(); else session_hide();
+                if(want){ g_ar_want = now_us(); session_show(); } else session_hide();
                 printf("hold: iDrive %s the hold page -> CarPlay %s\n", want ? "is on" : "left", want ? "shown" : "hidden"); fflush(stdout); }
         }
         int fd = open(CMDFILE, O_RDONLY);
@@ -1063,6 +1073,7 @@ static void knob_hardkey(int slot, int down){
         case 6: fstamp(F_REHOLD); send_key(5); break;
         default: fstamp(F_REHOLD); break;
     }
+    if(slot != 0) g_ar_want = now_us() + 1200000;
 }
 static void knob_feed(const unsigned char *pl, unsigned ln){
     if(ln < 32 || k_le32(pl+4) != 2) return;
