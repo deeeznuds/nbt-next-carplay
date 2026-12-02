@@ -28,6 +28,7 @@ extern "C" {
 #ifndef USB_DESC_ENDPOINT
 #define USB_DESC_ENDPOINT 5
 #endif
+#include "adapter.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -935,6 +936,61 @@ static void *video_thread(void *){
 }
 
 #define CMDFILE "/dev/shmem/cpd.cmd"
+#define F_ADAPTER "/dev/shmem/cpd-adapter"
+#define F_LASTDEV "/var/carplay_lastdev"
+static Adapter g_ad;
+static pthread_mutex_t g_adm;
+static void ad_publish(void){
+    char t[1024];
+    pthread_mutex_lock(&g_adm);
+    const int n = ad_render(&g_ad, t, sizeof t);
+    pthread_mutex_unlock(&g_adm);
+    int fd = open(F_ADAPTER ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, t, n) != n){}
+    close(fd);
+    rename(F_ADAPTER ".tmp", F_ADAPTER);
+}
+static void ad_load_last(void){
+    char b[32]; int fd = open(F_LASTDEV, O_RDONLY);
+    if(fd < 0) return;
+    int n = read(fd, b, sizeof b - 1); close(fd);
+    if(n >= 17 && ad_is_mac(b, n)){ memcpy(g_ad.last, b, 17); g_ad.last[17] = 0; }
+}
+static void ad_save_last(void){
+    int fd = open(F_LASTDEV, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, g_ad.last, 17) != 17){}
+    close(fd);
+}
+static void ad_message(unsigned type, const unsigned char *b, int n){
+    char was[18];
+    int changed = 0;
+    pthread_mutex_lock(&g_adm);
+    strcpy(was, g_ad.last);
+    if(type == 0x0d || (type == 0x0e && !g_ad.name[0])){ ad_copy(g_ad.name, sizeof g_ad.name, (const char *)b, n); changed = 1; }
+    else if(type == 0x12) changed = ad_paired(&g_ad, (const char *)b, n);
+    else if(type == 0x19) changed = ad_settings(&g_ad, (const char *)b, n);
+    else if(type == 4){ ad_unplugged(&g_ad); changed = 1; }
+    const int newlast = strcmp(was, g_ad.last) != 0;
+    pthread_mutex_unlock(&g_adm);
+    if(newlast) ad_save_last();
+    if(changed) ad_publish();
+}
+static void ad_command(const char *w){
+    static const unsigned zero = 0;
+    if(!strcmp(w, "disconnect")) send_msg(0x0f, NULL, 0);
+    else if(!strcmp(w, "pair")){ unsigned c = 1012; send_msg(8, &c, 4); }
+    else if(!strcmp(w, "mic=box") || !strcmp(w, "mic=phone")){
+        unsigned c = w[4] == 'p' ? 21 : 8; send_msg(8, &c, 4);
+        pthread_mutex_lock(&g_adm); g_ad.mic = w[4] == 'p'; pthread_mutex_unlock(&g_adm);
+        ad_publish();
+    }
+    else if(!strncmp(w, "connect=", 8) && ad_is_mac(w + 8, (int)strlen(w + 8))){ char m[18]; memcpy(m, w + 8, 17); m[17] = 0; send_msg(0x11, m, 18); }
+    else if(!strcmp(w, "factory")) send_msg(0x77, &zero, 4);
+    else { printf("cmd: unknown '%s'\n", w); fflush(stdout); return; }
+    printf("cmd: adapter %s\n", w); fflush(stdout);
+}
 static const struct { const char *name; unsigned code; } g_keys[] = {
     {"left",100},{"right",101},{"seldown",104},{"selup",105},{"back",106},{"up",113},{"down",114},
     {"home",200},{"play",201},{"pause",202},{"playpause",203},{"next",204},{"prev",205},
@@ -946,7 +1002,7 @@ static void run_cmd(const char *w){
     for(unsigned i = 0; i < sizeof(g_keys)/sizeof(g_keys[0]); i++)
         if(!strcmp(w, g_keys[i].name)){ send_key(g_keys[i].code); printf("cmd: %s (%u)\n", w, g_keys[i].code); fflush(stdout); return; }
     if(w[0] >= '0' && w[0] <= '9'){ unsigned c = (unsigned)strtoul(w, 0, 0); send_key(c); printf("cmd: code %u\n", c); fflush(stdout); return; }
-    printf("cmd: unknown '%s'\n", w); fflush(stdout);
+    ad_command(w);
 }
 static void *cmd_thread(void *){
     char buf[256];
@@ -1241,6 +1297,7 @@ int main(int argc, char **argv){
       }
       argc = n; }
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
+    pthread_mutex_init(&g_adm, NULL); ad_load_last(); ad_publish();
     unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
     if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
     if(g_asrc && !g_knob_on){ printf("asrc=browser needs the MOST client: knob=0 ignored\n"); g_knob_on = 1; }
@@ -1340,6 +1397,7 @@ int main(int argc, char **argv){
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
                 phone = 0; first_video = 0; last_prog = time(NULL); unlink(F_LIVE);
+                ad_message(4, body, 0);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1362,7 +1420,10 @@ int main(int argc, char **argv){
                           if(hi){ char hx[1000]; int h = 0; for(int i = 4; i < r && h < 900; i++) h += sprintf(hx + h, "%02x", body[i]);
                                   printf("dongle: meta %u hex: %s\n", sub, hx); fflush(stdout); } } }
                 } else if(n_other < 12){ n_other++; printf("dongle: meta %u len %d\n", sub, r); fflush(stdout); }
+            } else if(type == 0x12){
+                log_text("paired list", body, r); ad_message(type, body, r);
             } else if(type == 0x0d || type == 0x0e || type == 0xcc || type == 0x14 || type == 0x19){
+                if(type == 0x0d || type == 0x0e || type == 0x19) ad_message(type, body, r);
                 log_text(type == 0x0d ? "bt name" : type == 0x0e ? "wifi name" : type == 0xcc ? "version" :
                          type == 0x14 ? "manufacturer" : "box settings", body, r);
             } else if(type != 7 && type != 6){

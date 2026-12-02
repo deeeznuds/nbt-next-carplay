@@ -8,6 +8,7 @@
 
 ## Open work
 
+- Dongle menu on the CarPlay page. Daemon side is done (`cpd-adapter`, management words in `cpd.cmd`). The page itself needs free text, a list and action handlers in the plugin; `HmiMain3D` on this head references `PluginApp::updateModel(unsigned, Parcel const&, unsigned char)`, `Parcel::writeString` and `setProperty`, the calling convention must be read from the head unit's own `libAppFramework.A.so` first. Labels (Russian, English follows the system language): "Адаптер" name row, "Активное устройство", "Нет подключений", "Сохраненные устройства"; a row in the list connects that phone; actions: disconnect, pairing mode, microphone adapter or phone, factory reset behind a confirmation page.
 - Daemon hold6 and plugin v6 (new keys, focus event pool, Open CarPlay button) pass the host scenarios but are not tested on the car yet.
 - The daemon no longer has the mode without the plugin. Without a working plugin it never shows the picture; roll back to the previous daemon in that case.
 

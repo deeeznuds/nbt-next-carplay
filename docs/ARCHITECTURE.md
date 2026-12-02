@@ -59,7 +59,11 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 | `cpd-leave` | daemon | A key that leaves CarPlay was pressed |
 | `cpd-rehold` | daemon | Time stamp of the last key CarPlay keeps: return to the hold page if it is lost within 2 s |
 | `cpd-show` | daemon | The camera is gone and CarPlay was on screen before it |
+| `cpd-adapter` | daemon | What the dongle reports, one `key=value` per line: `name` (its Bluetooth name), `mic` (`box` or `phone`), `active=model|os|address` while a phone is connected, one `dev=address|name|type` per remembered phone, the last connected first |
+| `cpd.cmd` | plugin or a shell | Words for the daemon. Dongle management: `disconnect`, `connect=<address>`, `pair`, `mic=box`, `mic=phone`, `factory` |
+
+The dongle management words are not tested on the car yet. The 4-byte body of the factory reset message is not known and is sent as zero.
 
 ## Tests
 
-`./build.sh test` builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
+`./build.sh test` builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time. It also runs the checks of the dongle state parser (`daemon/test/adapter_test.cpp`).
