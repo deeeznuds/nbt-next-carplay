@@ -107,6 +107,7 @@ void writeBoots(int v) {
 void launchCpd() {
 #ifdef __QNXNTO__
     const char* const bin="/fs/sda0/carplay/cpd";
+    { struct stat st; if(stat("/var/carplay.log",&st)==0&&st.st_size>1024*1024){truncate("/var/carplay.log",0);plog("log over 1 MB, emptied");} }
     char p[160]; snprintf(p,sizeof(p),"%s/nostart",kDir);
     if(access(p,F_OK)==0){plog("cpd not started: 'nostart' file");return;}
     if(access("/var/carplay_off",F_OK)==0){plog("cpd not started: /var/carplay_off");return;}
