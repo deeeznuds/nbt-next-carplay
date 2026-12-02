@@ -463,7 +463,6 @@ static volatile int g_vdepth = 0;
 static unsigned long g_vdropped = 0, g_vskipped = 0;
 
 #define HW_DIR "/dev/shmem/cpd-hw"
-#define HW_FIFO HW_DIR "/h264"
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
 static volatile int g_hw_fd = -1, g_hw_live = 0;
@@ -1025,7 +1024,15 @@ static void *hw_thread(void *){
     { char b[32]; int fd = open(LOCKF, O_WRONLY | O_CREAT | O_TRUNC, 0644);
       if(fd >= 0){ int n = snprintf(b, sizeof b, "%d\n", (int)getpid()); if(write(fd, b, n) != n){} close(fd); } }
     mkdir(HW_DIR, 0755);
-    mkfifo(HW_FIFO, 0600);
+    static const char *const places[] = { "/fs/ram3/cpd-h264", "/tmp/cpd-h264", "/var/cpd-h264", "/fs/sda0/carplay/cpd-h264" };
+    const char *fifo = 0;
+    for(unsigned i = 0; i < sizeof places / sizeof places[0] && !fifo; i++){
+        struct stat st;
+        if(mkfifo(places[i], 0600) == 0 || (errno == EEXIST && stat(places[i], &st) == 0 && S_ISFIFO(st.st_mode))) fifo = places[i];
+        else { printf("hw: no pipe at %s (%s)\n", places[i], strerror(errno)); fflush(stdout); }
+    }
+    if(!fifo){ printf("hw: no place for the stream pipe, stopping\n"); fflush(stdout); g_vready = -1; return 0; }
+    printf("hw: stream pipe %s\n", fifo); fflush(stdout);
     ftouch(HW_DIR "/hidden");
     if(access("/var/carplay_hwdummy", F_OK) != 0) ftouch(HW_DIR "/dummy.off");
     if(hw_pid_alive()){ printf("hw: decoder already running, using it\n"); fflush(stdout); }
@@ -1037,13 +1044,15 @@ static void *hw_thread(void *){
         g_vready = -1; return 0;
     } else {
         ftouch(HW_DIR "/started");
-        const int rc = system("cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
-                              " --input " HW_FIFO " --size 1280x480 --fps 30 --hw </dev/null >>" HW_DIR "/decoder.log 2>&1 & echo $! > " HW_DIR "/pid");
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
+                 " --input %s --size 1280x480 --fps 30 --hw </dev/null >>" HW_DIR "/decoder.log 2>&1 & echo $! > " HW_DIR "/pid", fifo);
+        const int rc = system(cmd);
         printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
     }
     g_vready = 1;
     int fd = -1;
-    while(!g_quit && fd < 0){ fd = open(HW_FIFO, O_WRONLY | O_NONBLOCK); if(fd < 0) usleep(200000); }
+    while(!g_quit && fd < 0){ fd = open(fifo, O_WRONLY | O_NONBLOCK); if(fd < 0) usleep(200000); }
     if(fd < 0) return 0;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     g_hw_fd = fd;
