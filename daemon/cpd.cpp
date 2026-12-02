@@ -1298,7 +1298,8 @@ int main(int argc, char **argv){
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
-    if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
+    if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
+    else if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
     if(g_asrc && !g_knob_on){ printf("asrc=browser needs the MOST client: knob=0 ignored\n"); g_knob_on = 1; }
     int W=1280, H=480, FPS=30;
     if(argc>=4){ W=atoi(argv[1]); H=atoi(argv[2]); FPS=atoi(argv[3]); }
