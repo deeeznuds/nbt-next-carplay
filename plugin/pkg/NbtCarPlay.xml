@@ -529,7 +529,6 @@
           <label id="11" model="4" text="CarPlay"><properties><property id="2" value="false"/></properties></label>
           <separator id="14"/>
           <button id="12" action="6" model="7" text="Open CarPlay"/>
-          <separator id="26"/>
           <button id="27" action="16" model="19" text="Restart NBT"/>
         </components>
       </hmiState>

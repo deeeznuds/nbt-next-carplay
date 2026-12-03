@@ -1052,9 +1052,9 @@ static void hw_text(const char *path, const char *text){
 }
 static volatile int g_hw_nudge = 0;
 static volatile long g_hw_idle_ms = 0;
-static int g_hw_show_s = 0;
+static int g_hw_show_s = 40;
 static void hw_evidence(void){
-    if(system("(tail -25 " HW_DIR "/decoder.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
+    if(system("(tail -25 /var/carplay_dec.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
 }
 static void *hw_ctl_thread(void *){
     int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, value_at = 0, nudged = 0;
@@ -1116,12 +1116,14 @@ static void *hw_thread(void *){
         printf("hw: " HW_BIN " is missing\n"); fflush(stdout);
         g_vready = -1; return 0;
     } else {
+        if(access("/var/carplay_dummy2", F_OK) != 0) ftouch(HW_DIR "/dummy2.off");
+        { struct stat st; if(stat("/var/carplay_dec.log", &st) == 0 && st.st_size > 512 * 1024){ if(truncate("/var/carplay_dec.log", 0) != 0){} } }
         wait_window_free();
         ftouch(HW_DIR "/started");
         ftouch(HW_DIR "/nostale");
         char cmd[512];
         snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
-                 " --input %s --size 1280x480 --fps 30 --hw </dev/null >>" HW_DIR "/decoder.log 2>&1 & echo $! > " HW_DIR "/pid", fifo);
+                 " --input %s --size 1280x480 --fps 30 --hw </dev/null >>/var/carplay_dec.log 2>&1 & echo $! > " HW_DIR "/pid", fifo);
         const int rc = system(cmd);
         printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
     }
