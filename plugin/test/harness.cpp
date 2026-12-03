@@ -112,5 +112,11 @@ int main(){
   ck(bmw::events.size()==n5,"MENU during the parking view: no return");
   focus(10,true); pump(700); ck(bmw::events.size()==n5,"entry page after MENU: no jump");
   unlink(L); pump(1200); ck(bmw::vis[12]==0,"phone gone: open button hidden");
+  const char* RS="/dev/shmem/cpd-restart"; unlink(RS);
+  focus(21,true); pump(200); ck(!has(RS),"restart page without the question (HMI restored it): nothing happens");
+  focus(21,false); focus(10,true); pump(200); focus(10,false); focus(20,true); pump(200); focus(20,false); focus(10,true); pump(200);
+  focus(10,false); focus(21,true); pump(200); ck(!has(RS),"question, cancel, then the restart page alone: nothing happens");
+  focus(21,false); focus(20,true); pump(200); focus(20,false); focus(21,true); pump(200); ck(has(RS),"question then confirm: restart runs");
+  unlink(RS); focus(21,false); focus(21,true); pump(200); ck(!has(RS),"restart page again without a new question: nothing happens");
   pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }
