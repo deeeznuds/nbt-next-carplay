@@ -74,7 +74,7 @@ const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
 const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
 const unsigned kRestartAskState=20, kRestartGoState=21;
-const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;
+const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }

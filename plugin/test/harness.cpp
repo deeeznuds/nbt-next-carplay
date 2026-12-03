@@ -96,7 +96,7 @@ int main(){
   for(int i=0;i<14;i++){ stamp(0); focus(13,false); pump(1300); focus(13,true); pump(200); }
   ck(bmw::events.size()==before+14,"fourteen BACK presses in a row: fourteen events, no loop guard");
   ck(has(H),"fourteen BACK presses: picture still shown");
-  ck(bmw::events.back()==200+(bmw::events.size()-1)/10,"event pool: next event after ten uses");
+  ck(bmw::events.back()==200+(bmw::events.size()-1)%500&&bmw::events[bmw::events.size()-2]!=bmw::events.back(),"event pool: a new event for every request");
   size_t n4=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(600); pdc(2); pump(300);
   ck(bmw::events.size()==n4+1,"parking view off: one event at once");
