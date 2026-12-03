@@ -73,6 +73,7 @@ const char* const kShow="/dev/shmem/cpd-show";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
 const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
+const unsigned kRestartAskState=20, kRestartGoState=21;
 const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3 };
@@ -146,6 +147,44 @@ void launchCpd() {
     close(nul);close(log);
     plog("cpd started from the plugin, pid",(int)pid);
 #endif
+}
+bool g_restartAsked=false;
+void restartNbt() {
+    sync();
+#ifdef __QNXNTO__
+    const char* const bin="/opt/car/bin/OnOffDSICommander";
+    if(access(bin,X_OK)!=0){plogv("restart: no OnOffDSICommander on this head unit");return;}
+    int nul=open("/dev/null",O_RDONLY);
+    int log=open("/var/carplay.log",O_WRONLY|O_CREAT|O_APPEND,0644);
+    if(nul<0||log<0){if(nul>=0)close(nul);if(log>=0)close(log);plog("restart: cannot open log");return;}
+    int fdmap[3]={nul,log,log};
+    struct inheritance inh;
+    memset(&inh,0,sizeof(inh));
+    inh.flags=SPAWN_SETGROUP|SPAWN_SETSIGDEF|SPAWN_SETSIGMASK|SPAWN_NOZOMBIE;
+    inh.pgroup=SPAWN_NEWPGROUP;
+    sigfillset(&inh.sigdefault);
+    sigemptyset(&inh.sigmask);
+    char* argv[]={(char*)bin,(char*)"appreset",0};
+    pid_t pid=spawn(bin,3,fdmap,&inh,argv,environ);
+    close(nul);close(log);
+    plogv("restart: OnOffDSICommander appreset started, pid",(int)pid);
+#else
+    touch("/dev/shmem/cpd-restart");
+#endif
+}
+bool restartAskFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(focused){g_restartAsked=true;plog("restart: question page");}
+    return true;
+}
+bool restartGoFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(!focused)return true;
+    if(!g_restartAsked){plogv("restart: ignored, the question page was not opened first");return true;}
+    g_restartAsked=false;
+    plogv("restart: confirmed");
+    restartNbt();
+    return true;
 }
 void* bootOkThread(void*) { launchCpd(); sleep(45); writeBoots(0); plog("start survived 45 s, counter cleared"); return 0; }
 bool noAuto() { char p[160]; snprintf(p,sizeof(p),"%s/noauto",kDir); return access(p,F_OK)==0; }
@@ -236,6 +275,7 @@ public:
         bool focused=false;p.readBool(focused);
         e->entryFocused=focused;
         plog("entry focus",focused);
+        if(focused)g_restartAsked=false;
         if(focused&&!e->stopping){
             unlink(kLeave);e->running=live();e->showButton(e->running);e->startPolling(50);
             if(g_back)e->back("entry page has the focus, back wanted");
@@ -366,6 +406,10 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kEntryState,kFocus,onEntry);
     app->addHandler(kHoldState,kFocus,onHold);
     app->addHandler(kHoldState,kVisible,onHoldVisible);
+    bmw::ActionDelegate onRestartAsk={&entry,&restartAskFocus};
+    bmw::ActionDelegate onRestartGo={&entry,&restartGoFocus};
+    app->addHandler(kRestartAskState,kFocus,onRestartAsk);
+    app->addHandler(kRestartGoState,kFocus,onRestartGo);
     created=true;
     g_pdcOn=false;g_back=false;g_leftByHmi=false;
     entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;

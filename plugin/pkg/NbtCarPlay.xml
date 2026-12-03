@@ -5,6 +5,9 @@
     <actions>
       <hmiAction id="2" target="10" targetModel="5"/>
       <hmiAction id="6" target="13"/>
+      <hmiAction id="16" target="20"/>
+      <hmiAction id="17" target="21"/>
+      <hmiAction id="18" target="10"/>
     </actions>
     <models>
       <textIdModel id="3" textId="1" preinst="false"/>
@@ -12,6 +15,11 @@
       <raIntModel id="5" value="10"/>
       <textIdModel id="7" textId="4" preinst="false"/>
       <textIdModel id="8" textId="3" preinst="false"/>
+      <textIdModel id="19" textId="5" preinst="false"/>
+      <textIdModel id="22" textId="6" preinst="false"/>
+      <textIdModel id="23" textId="7" preinst="false"/>
+      <textIdModel id="24" textId="8" preinst="false"/>
+      <textIdModel id="25" textId="9" preinst="false"/>
     </models>
     <events>
       <focusEvent id="200" target="13"/>
@@ -521,11 +529,25 @@
           <label id="11" model="4" text="CarPlay"><properties><property id="2" value="false"/></properties></label>
           <separator id="14"/>
           <button id="12" action="6" model="7" text="Open CarPlay"/>
+          <separator id="26"/>
+          <button id="27" action="16" model="19" text="Restart NBT"/>
         </components>
       </hmiState>
       <hmiState id="13" parentId="10" textModel="3" text="CarPlay">
         <components>
           <label id="41" model="4" text="CarPlay"/>
+        </components>
+      </hmiState>
+      <hmiState id="20" parentId="10" textModel="19" text="Restart NBT">
+        <components>
+          <label id="28" model="22" text="Restart NBT now?"><properties><property id="2" value="false"/></properties></label>
+          <button id="30" action="18" model="24" text="Cancel"/>
+          <button id="29" action="17" model="23" text="Restart"/>
+        </components>
+      </hmiState>
+      <hmiState id="21" parentId="20" textModel="19" text="Restart NBT">
+        <components>
+          <label id="31" model="25" text="Restarting..."><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
     </hmiStates>

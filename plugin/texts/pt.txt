@@ -3,3 +3,8 @@
 2=Phone not connected
 3=CarPlay is running
 4=Abrir CarPlay
+5=Reiniciar NBT
+6=Reiniciar NBT agora?
+7=Reiniciar
+8=Cancelar
+9=A reiniciar...
