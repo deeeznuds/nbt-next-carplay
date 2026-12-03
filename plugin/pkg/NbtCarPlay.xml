@@ -519,6 +519,7 @@
       <hmiState id="10" textModel="3" text="CarPlay">
         <components>
           <label id="11" model="4" text="CarPlay"><properties><property id="2" value="false"/></properties></label>
+          <separator id="14"/>
           <button id="12" action="6" model="7" text="Open CarPlay"/>
         </components>
       </hmiState>
