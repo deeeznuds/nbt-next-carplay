@@ -1229,6 +1229,7 @@ static void fstamp(const char *p){
 }
 static void knob_tilt(unsigned dir){
     if(!g_grab) return;
+    printf("knob: tilt %u\n", dir); fflush(stdout);
     switch(dir){
         case 1: send_key(113); break;
         case 4: send_key(114); break;
@@ -1264,7 +1265,8 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
         if(zone != 0){
             if(zone != g_mfl_dir || now - g_mfl_t >= 400){
                 if(g_grab){ unsigned next = g_mfl_inv ? 205 : 204, prev = g_mfl_inv ? 204 : 205;
-                    send_key(zone > 0 ? next : prev); }
+                    send_key(zone > 0 ? next : prev);
+                    printf("mfl: wheel value 0x%02x -> %s track (%u)\n", v, zone > 0 ? "next" : "previous", zone > 0 ? next : prev); fflush(stdout); }
                 g_mfl_dir = zone; g_mfl_t = now;
             }
         } else g_mfl_dir = 0;
