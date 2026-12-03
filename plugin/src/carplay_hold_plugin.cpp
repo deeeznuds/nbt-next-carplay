@@ -194,14 +194,14 @@ bool g_pdcOn=false, g_back=false, g_leftByHmi=false;
 class Entry;
 class Watcher : public bmw::Runnable {
 public:
-    Entry* e; bool prev, later;
-    Watcher():e(0),prev(false),later(false) {}
+    Entry* e; bool prev, later; int backTries;
+    Watcher():e(0),prev(false),later(false),backTries(0) {}
     void run();
 };
 class Checker : public bmw::Runnable {
 public:
-    Entry* e; bool pending, again;
-    Checker():e(0),pending(false),again(false) {}
+    Entry* e; bool pending, again, late;
+    Checker():e(0),pending(false),again(false),late(false) {}
     void run();
 };
 class Entry : public bmw::Runnable {
@@ -211,11 +211,12 @@ public:
     bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
     unsigned shownText, holds, evIdx, evUses;
     int buttonShown;
+    bool answered;
     long window; long long lastSideHoldMs, lastHoldMs;
     Checker checker;
     Watcher watcher;
     Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
-            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
+            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
         checker.e=this; watcher.e=this;
     }
     void showButton(bool on) {
@@ -232,9 +233,7 @@ public:
         if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
         if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
         plogv(why);
-        const HoldResult r=hold("back: hold");
-        if(r==kLater)watcher.later=true;
-        return r;
+        return hold("back: hold",false);
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
@@ -242,8 +241,8 @@ public:
     HoldResult hold(const char* why,bool counted=true) {
         if(g_pdcOn){plog("hold skipped: parking view is on");g_back=true;return kRefused;}
         const long long tm=now_ms();
-        if(tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
-        lastHoldMs=tm;
+        if(!answered&&tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
+        lastHoldMs=tm;answered=false;
         const long t=now_s();
         if(t-window>=60){window=t;holds=0;}
         if(counted&&++holds>10){hide("hold refused by loop guard (10/min)");return kRefused;}
@@ -278,7 +277,6 @@ public:
         if(focused)g_restartAsked=false;
         if(focused&&!e->stopping){
             unlink(kLeave);e->running=live();e->showButton(e->running);e->startPolling(50);
-            if(g_back)e->back("entry page has the focus, back wanted");
         }
         return true;
     }
@@ -288,10 +286,10 @@ public:
         e->holdFocused=focused;
         plog("hold focus",focused);
         if(focused){
-            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;
+            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;e->answered=true;e->watcher.backTries=0;
             if(g_pdcOn)g_back=true; else{if(g_back)plogv("hold page has the focus, back done");g_back=false;if(live())touch(kHold);}
             e->startPolling(500);
-        }else e->check(150);
+        }else{e->checker.late=false;e->check(0);}
         return true;
     }
     static bool holdVisibility(void* self,const bmw::Parcel& p) {
@@ -320,6 +318,7 @@ void Checker::run() {
         else plog("check: side panel/popup, waiting");
         return;
     }
+    if(!late){late=true;e->check(150);return;}
     g_leftByHmi=true;
     plogv("hold page left without MENU");
     e->hide("check: page left");
@@ -331,15 +330,20 @@ void Watcher::run() {
     if(cur&&!prev){
         plogv("auto: CarPlay session started");
         if(g_pdcOn)g_back=true;
-        else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater){g_back=true;later=true;}
+        else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater)later=true;
     }
     if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;}
     prev=cur;
     if(unlink(kShow)==0&&cur){
         plogv("camera window closed, parking view on",g_pdcOn?1:0);
-        if(!e->holdFocused){if(g_leftByHmi)g_back=true;e->back("camera gone");}
+        if(!e->holdFocused){if(g_leftByHmi)g_back=true;if(e->back("camera gone")!=Entry::kRefused)backTries=1;}
     }
-    if(later){later=false;e->back("postponed");}
+    if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
+    if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
+        if(backTries>30){backTries=0;g_back=false;plogv("back given up: the HMI did not take 30 requests");}
+        else if(e->back("back: again")!=Entry::kRefused)++backTries;
+    }
+    if(!g_back)backTries=0;
     e->app->post(this,500);
 }
 Entry entry;
@@ -364,7 +368,7 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
         plogv("parking view off, back wanted",g_back?1:0);
         if(g_back&&live()){
             if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
-            else entry.back("parking view off");
+            else if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;
         }
     }
     return true;
@@ -412,7 +416,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kRestartGoState,kFocus,onRestartGo);
     created=true;
     g_pdcOn=false;g_back=false;g_leftByHmi=false;
-    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;
+    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;entry.watcher.backTries=0;entry.answered=true;entry.checker.late=false;
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
         typedef bool (*StartFn)(bmw::PluginApp*);

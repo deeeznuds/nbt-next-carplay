@@ -65,8 +65,8 @@ int main(){
   ck(has(H),"BACK: picture never hidden");
   focus(10,false); focus(13,true); pump(300);
   stamp(0); focus(13,false); pump(400);
-  ck(bmw::events.size()==1,"second BACK within 1 s: postponed, not dropped");
-  pump(1200); ck(bmw::events.size()==2,"second BACK: sent after the 1 s limit");
+  ck(bmw::events.size()==2,"second BACK right after the first return: sent at once");
+  pump(1200); ck(bmw::events.size()==2,"second BACK: one event only");
   ck(has(H),"second BACK: picture never hidden");
   focus(13,true); pump(300);
   stamp(-5000); focus(13,false); pump(400);
@@ -80,7 +80,7 @@ int main(){
   unlink(L); pump(1200); mk(L); pump(1500);
   ck(bmw::events.size()==3,"new session: one automatic event");
   focus(13,true); pump(600); focus(13,false); pump(600); ck(!has(H),"camera took the screen: hidden");
-  size_t n0=bmw::events.size(); mk(SH); pump(1500); ck(bmw::events.size()==n0+1,"camera gone: event");
+  size_t n0=bmw::events.size(); mk(SH); pump(1500); ck(bmw::events.size()>=n0+1,"camera gone: event");
   focus(13,true); pump(600); mk(LV); focus(13,false); pump(600); size_t nc=bmw::events.size(); mk(SH); pump(1500);
   ck(bmw::events.size()==nc,"camera gone after MENU: no return");
   focus(10,true); pump(300); focus(10,false);
@@ -90,7 +90,7 @@ int main(){
   pdc(2); pump(700); ck(has(H),"parking view off: shown again");
   size_t n1=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(4000); ck(bmw::events.size()==n1&&!has(H),"parking view took the page: no event, hidden");
-  pdc(2); pump(1500); ck(bmw::events.size()==n1+1,"parking view off: event");
+  pdc(2); pump(1500); ck(bmw::events.size()>=n1+1,"parking view off: event");
   focus(13,true); pump(600);
   size_t before=bmw::events.size();
   for(int i=0;i<14;i++){ stamp(0); focus(13,false); pump(1300); focus(13,true); pump(200); }
@@ -98,19 +98,19 @@ int main(){
   ck(has(H),"fourteen BACK presses: picture still shown");
   ck(bmw::events.back()==200+(bmw::events.size()-1)/10,"event pool: next event after ten uses");
   size_t n4=bmw::events.size();
-  pdc(1); pump(100); focus(13,false); pump(600); pdc(2); pump(700);
+  pdc(1); pump(100); focus(13,false); pump(600); pdc(2); pump(300);
   ck(bmw::events.size()==n4+1,"parking view off: one event at once");
-  pump(9000); ck(bmw::events.size()==n4+1,"event not taken by the HMI: no attempt by time");
-  pdc(1); pump(300); pdc(2); pump(700);
-  ck(bmw::events.size()==n4+2,"sensors on and off again: the return is still wanted, one more event");
-  focus(10,true); pump(1300);
-  ck(bmw::events.size()==n4+3,"the HMI lands on the entry page: event");
-  focus(10,false); focus(13,true); pump(600); ck(has(H),"back on the hold page: shown");
+  pump(4000); ck(bmw::events.size()>=n4+3,"event not taken by the HMI: asked again until it is");
+  focus(13,true); pump(300); size_t n4b=bmw::events.size(); pump(3000);
+  ck(bmw::events.size()==n4b&&has(H),"hold page has the focus: no more requests, shown");
+  focus(13,false); pump(700); pdc(1); pump(300); pdc(2); pump(300); pdc(1); pump(300); pdc(2); pump(1500);
+  ck(bmw::events.size()>n4b,"sensors on and off twice: the return is still wanted");
+  focus(13,true); pump(600); ck(has(H),"back on the hold page: shown");
   pdc(1); pump(300); pdc(2); pump(700); ck(has(H),"parking view over the held page: shown again without an event");
   size_t n5=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(600); mk(LV); pdc(2); pump(1500);
   ck(bmw::events.size()==n5,"MENU during the parking view: no return");
-  focus(10,true); pump(700); ck(bmw::events.size()==n5,"entry page after MENU: no jump");
+  focus(10,true); pump(3000); ck(bmw::events.size()==n5,"entry page after MENU: no jump");
   unlink(L); pump(1200); ck(bmw::vis[12]==0,"phone gone: open button hidden");
   const char* RS="/dev/shmem/cpd-restart"; unlink(RS);
   focus(21,true); pump(200); ck(!has(RS),"restart page without the question (HMI restored it): nothing happens");
