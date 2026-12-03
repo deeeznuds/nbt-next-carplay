@@ -539,6 +539,7 @@ static int g_gsplit = 1;
 static int g_autoshow = 1;
 static int g_wcretry = 5;
 #define F_LIVE   "/dev/shmem/cpd-live"
+#define F_LOADING "/dev/shmem/cpd-loading"
 #define F_HOLD   "/dev/shmem/cpd-hold"
 #define F_LEAVE  "/dev/shmem/cpd-leave"
 #define F_REHOLD "/dev/shmem/cpd-rehold"
@@ -1062,7 +1063,7 @@ static void *hw_ctl_thread(void *){
         const long t = ms_now();
         const int l = g_hw_live, open_gate = t >= g_hw_show_s * 1000L;
         if(l && !open_gate && !gate_said){ gate_said = 1; printf("hw: picture held until %d s after the start of the head unit\n", g_hw_show_s); fflush(stdout); }
-        if(l && open_gate && !live_file){ live_file = 1; ftouch(F_LIVE); }
+        if(l && open_gate && !live_file){ live_file = 1; ftouch(F_LIVE); unlink(F_LOADING); }
         if(!l) live_file = 0;
         const int want = g_grab && l && open_gate;
         if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
@@ -1481,7 +1482,7 @@ int main(int argc, char **argv){
       argc = n; }
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
-    unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
     if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
     if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
     if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
@@ -1570,7 +1571,7 @@ int main(int argc, char **argv){
             if(!got_msg){ got_msg = 1; t_first = time(NULL);
                 printf("dongle: first message (type %u) %ld s after open\n", type, (long)(t_first - t_sess)); fflush(stdout); }
             if(type == 6 && r > 20){
-                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; if(!g_hw) ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
+                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; if(!g_hw){ ftouch(F_LIVE); unlink(F_LOADING); } printf("dongle: first video packet\n"); fflush(stdout); }
                 vq_push(body + 20, r - 20);
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
@@ -1583,9 +1584,10 @@ int main(int argc, char **argv){
             } else if(type == 2){
                 phone = 1; last_prog = time(NULL);
                 pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
+                ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
-                phone = 0; first_video = 0; g_hw_live = 0; last_prog = time(NULL); unlink(F_LIVE);
+                phone = 0; first_video = 0; g_hw_live = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1617,13 +1619,13 @@ int main(int argc, char **argv){
             }
         }
 
-        g_hw_live = 0; unlink(F_LIVE);
+        g_hw_live = 0; unlink(F_LIVE); unlink(F_LOADING);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);
         session_hide();
     }
     pthread_mutex_lock(&g_vm); pthread_cond_signal(&g_vc); pthread_mutex_unlock(&g_vm);
-    unlink(F_LIVE);
+    unlink(F_LIVE); unlink(F_LOADING);
     pthread_join(g_vtid, NULL);
     if(g_athread) pthread_join(g_atid, NULL);
     if(g_mme_detached) mme_route(1);

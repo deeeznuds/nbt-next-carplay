@@ -66,6 +66,7 @@ private:
 }
 namespace {
 const char* const kLive="/dev/shmem/cpd-live";
+const char* const kLoading="/dev/shmem/cpd-loading";
 const char* const kHold="/dev/shmem/cpd-hold";
 const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
@@ -76,7 +77,7 @@ const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
 const unsigned kRestartAskState=20, kRestartGoState=21;
 const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
 const long long kKeptKeyMs=2000;
-enum { kTxtNoPhone=2, kTxtRunning=3 };
+enum { kTxtNoPhone=2, kTxtRunning=3, kTxtLoading=10 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
 long now_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long)t.tv_sec; }
 long long now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long long)t.tv_sec*1000+t.tv_nsec/1000000; }
@@ -258,7 +259,7 @@ public:
         if(stopping||!app){polling=false;return;}
         if(!entryFocused&&!holdFocused){polling=false;return;}
         running=live();
-        const unsigned text=running?kTxtRunning:kTxtNoPhone;
+        const unsigned text=running?kTxtRunning:access(kLoading,F_OK)==0?kTxtLoading:kTxtNoPhone;
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
         showButton(running);
         if(holdFocused){
