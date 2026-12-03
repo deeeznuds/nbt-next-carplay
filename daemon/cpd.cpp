@@ -466,7 +466,7 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
-static int g_hw_value = -1;
+static int g_hw_value = 18;
 #define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static volatile long g_hw_video_ms = 0;
@@ -1252,7 +1252,7 @@ static void knob_hardkey(int slot, int down){
         case 6: fstamp(F_REHOLD); send_key(5); break;
         default: fstamp(F_REHOLD); break;
     }
-    if(slot != 0) g_ar_want = now_us() + 1200000;
+    if(slot == 3 || slot == 4) g_ar_want = now_us() + 1200000;
 }
 static void knob_feed(const unsigned char *pl, unsigned ln){
     if(ln < 32 || k_le32(pl+4) != 2) return;
