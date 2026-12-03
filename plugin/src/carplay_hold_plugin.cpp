@@ -31,7 +31,14 @@ public:
     virtual void run() = 0;
 };
 class IDispatcher; class Bundle; class IPluginApp;
-class Parcel { public: bool readBool(bool&) const; };
+class Parcel {
+public:
+    explicit Parcel(bool);
+    bool readBool(bool&) const;
+    void setDataPos(unsigned);
+private:
+    uint32_t storage_[5];
+};
 template<class R,class A1,class A2,class A3,class A4> struct Delegate {
     void* object;
     R (*stub)(void*,A1);
@@ -52,6 +59,7 @@ public:
     void triggerEvent(unsigned);
     void updateModel(unsigned,const TextID&);
     void addHandler(unsigned,unsigned,const ActionDelegate&);
+    void setProperty(unsigned,unsigned,const Parcel&);
 private:
     uint32_t opaque_[1024];
 };
@@ -64,6 +72,7 @@ const char* const kRehold="/dev/shmem/cpd-rehold";
 const char* const kShow="/dev/shmem/cpd-show";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
+const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
 const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3 };
@@ -79,6 +88,15 @@ void plog(const char* what,int a=0) {
     if(fd<0)return;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     char line[96]; int n=snprintf(line,sizeof(line),"%ld.%03ld %s %d\n",(long)t.tv_sec,t.tv_nsec/1000000,what,a);
+    if(n>0&&write(fd,line,(size_t)n)<0){}
+    close(fd);
+}
+void plogv(const char* what,int a=0) {
+    plog(what,a);
+    int fd=open("/var/carplay.log",O_WRONLY|O_APPEND);
+    if(fd<0)return;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
+    char line[112]; int n=snprintf(line,sizeof(line),"[%4ld.%02ld] plugin: %s %d\n",(long)t.tv_sec,t.tv_nsec/10000000,what,a);
     if(n>0&&write(fd,line,(size_t)n)<0){}
     close(fd);
 }
@@ -133,13 +151,12 @@ void* bootOkThread(void*) { launchCpd(); sleep(45); writeBoots(0); plog("start s
 bool noAuto() { char p[160]; snprintf(p,sizeof(p),"%s/noauto",kDir); return access(p,F_OK)==0; }
 bool disabled() { char p[160]; snprintf(p,sizeof(p),"%s/off",kDir); return access(p,F_OK)==0; }
 
-bool g_pdcOn=false, g_pdcFromCarPlay=false;
-long long g_pageLeftMs=-100000;
+bool g_pdcOn=false, g_back=false, g_leftByHmi=false;
 class Entry;
 class Watcher : public bmw::Runnable {
 public:
-    Entry* e; bool prev, want; int tries; long long lastTryMs;
-    Watcher():e(0),prev(false),want(false),tries(0),lastTryMs(0) {}
+    Entry* e; bool prev, later;
+    Watcher():e(0),prev(false),later(false) {}
     void run();
 };
 class Checker : public bmw::Runnable {
@@ -148,46 +165,55 @@ public:
     Checker():e(0),pending(false),again(false) {}
     void run();
 };
-class Verifier : public bmw::Runnable {
-public:
-    Entry* e; bool pending; long long armedMs;
-    Verifier():e(0),pending(false),armedMs(0) {}
-    void run();
-};
 class Entry : public bmw::Runnable {
 public:
     enum HoldResult { kSent, kLater, kRefused };
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
-    unsigned shownText, holds, ignoredHolds, evIdx, evUses, evIgnoredSeen;
-    long window; long long lastSideHoldMs, lastHoldMs, holdGainedMs;
+    unsigned shownText, holds, evIdx, evUses;
+    int buttonShown;
+    long window; long long lastSideHoldMs, lastHoldMs;
     Checker checker;
-    Verifier verifier;
     Watcher watcher;
     Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
-            shownText(0),holds(0),ignoredHolds(0),evIdx(0),evUses(0),evIgnoredSeen(0),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000),holdGainedMs(-100000) {
-        checker.e=this; verifier.e=this; watcher.e=this;
+            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
+        checker.e=this; watcher.e=this;
+    }
+    void showButton(bool on) {
+        if(!app||buttonShown==(on?1:0))return;
+        buttonShown=on?1:0;
+        static bmw::Parcel* value[2]={0,0};
+        bmw::Parcel*& v=value[on?1:0];
+        if(!v)v=new bmw::Parcel(on);
+        v->setDataPos(0);app->setProperty(kOpenButton,kPropVisible,*v);
+        v->setDataPos(0);app->setProperty(kSeparator,kPropVisible,*v);
+        plog("open button visible",on?1:0);
+    }
+    HoldResult back(const char* why) {
+        if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
+        if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
+        plogv(why);
+        const HoldResult r=hold("back: hold");
+        if(r==kLater)watcher.later=true;
+        return r;
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
-    void verify() { if(!verifier.pending&&!stopping&&app){verifier.pending=true;verifier.armedMs=lastHoldMs;app->post(&verifier,5000);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
     unsigned holdDelay() const { const long long d=1000-(now_ms()-lastHoldMs); return d<50?50u:(unsigned)d+20u; }
     HoldResult hold(const char* why,bool counted=true) {
-        if(g_pdcOn){plog("hold skipped: parking view is on");g_pdcFromCarPlay=true;return kRefused;}
+        if(g_pdcOn){plog("hold skipped: parking view is on");g_back=true;return kRefused;}
         const long long tm=now_ms();
         if(tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
         lastHoldMs=tm;
         const long t=now_s();
         if(t-window>=60){window=t;holds=0;}
         if(counted&&++holds>10){hide("hold refused by loop guard (10/min)");return kRefused;}
-        if(ignoredHolds!=evIgnoredSeen){evIgnoredSeen=ignoredHolds;evUses=kEvPoolUses;}
         if(evUses>=kEvPoolUses){evIdx=(evIdx+1)%kEvPoolCount;evUses=0;}
         ++evUses;
         const unsigned ev=kEvPoolFirst+evIdx;
         plog(why,(int)holds);
         plog("  focus event",(int)ev);
         app->triggerEvent(ev);
-        verify();
         return kSent;
     }
     void run() {
@@ -196,6 +222,7 @@ public:
         running=live();
         const unsigned text=running?kTxtRunning:kTxtNoPhone;
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
+        showButton(running);
         if(holdFocused){
             const bool shown=access(kHold,F_OK)==0;
             if(running&&!g_pdcOn&&!shown){touch(kHold);plog("hold page: session is on, CarPlay shown");}
@@ -209,7 +236,10 @@ public:
         bool focused=false;p.readBool(focused);
         e->entryFocused=focused;
         plog("entry focus",focused);
-        if(focused&&!e->stopping){unlink(kLeave);e->running=live();e->startPolling(50);}
+        if(focused&&!e->stopping){
+            unlink(kLeave);e->running=live();e->showButton(e->running);e->startPolling(50);
+            if(g_back)e->back("entry page has the focus, back wanted");
+        }
         return true;
     }
     static bool holdFocus(void* self,const bmw::Parcel& p) {
@@ -218,8 +248,8 @@ public:
         e->holdFocused=focused;
         plog("hold focus",focused);
         if(focused){
-            unlink(kLeave);e->checker.again=false;e->ignoredHolds=0;e->holdGainedMs=now_ms();
-            if(g_pdcOn)g_pdcFromCarPlay=true; else if(live())touch(kHold);
+            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;
+            if(g_pdcOn)g_back=true; else{if(g_back)plogv("hold page has the focus, back done");g_back=false;if(live())touch(kHold);}
             e->startPolling(500);
         }else e->check(150);
         return true;
@@ -236,8 +266,8 @@ void Checker::run() {
     if(!e||e->stopping||!e->app)return;
     if(e->holdFocused){again=false;return;}
     e->running=live();
-    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_pdcFromCarPlay=false;e->hide("check: leave key");return;}
-    if(g_pdcOn){again=false;g_pdcFromCarPlay=true;e->hide("check: parking view");return;}
+    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_back=false;g_leftByHmi=false;e->hide("check: leave key");return;}
+    if(g_pdcOn){again=false;g_back=true;e->hide("check: parking view");return;}
     const bool kept=again||keptKey();
     again=false;
     if(e->running&&kept){
@@ -250,39 +280,26 @@ void Checker::run() {
         else plog("check: side panel/popup, waiting");
         return;
     }
-    g_pageLeftMs=now_ms();
+    g_leftByHmi=true;
+    plogv("hold page left without MENU");
     e->hide("check: page left");
-}
-void Verifier::run() {
-    pending=false;
-    if(!e||e->stopping||!e->app)return;
-    if(e->lastHoldMs>armedMs){
-        pending=true;armedMs=e->lastHoldMs;
-        const long long d=5000-(now_ms()-armedMs);
-        e->app->post(this,d<50?50u:(unsigned)d);
-        return;
-    }
-    if(e->holdFocused||e->holdGainedMs>=armedMs)return;
-    ++e->ignoredHolds;
-    e->hide("verify: no hold state focused -> hide");
 }
 void Watcher::run() {
     if(!e||e->stopping||!e->app)return;
     const bool cur=live();
-    if(cur&&!prev){want=true;tries=0;lastTryMs=0;plog("auto: CarPlay session started");}
-    if(g_pdcOn&&access(kShow,F_OK)==0){unlink(kShow);g_pdcFromCarPlay=true;plog("auto: camera gone, waiting for the parking view to end");}
-    if(unlink(kShow)==0&&cur&&!e->holdFocused){want=true;tries=0;lastTryMs=0;unlink(kLeave);plog("auto: back after the camera");}
-    if(!cur)want=false;
-    prev=cur;
-    if(want&&e->holdFocused)want=false;
-    if(want&&access(kLeave,F_OK)==0){want=false;plog("auto: dropped, a leaving key was pressed");}
-    if(want&&!g_pdcOn){
-        const long long tm=now_ms();
-        if(tries==0||tm-lastTryMs>=7000){
-            if(tries>=2){want=false;plog("auto: the HMI did not take the focus event twice, giving up");}
-            else if(e->hold("auto: hold")!=Entry::kLater){++tries;lastTryMs=tm;}
-        }
+    if(cur!=prev||e->buttonShown<0)e->showButton(cur);
+    if(cur&&!prev){
+        plogv("auto: CarPlay session started");
+        if(g_pdcOn)g_back=true;
+        else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater){g_back=true;later=true;}
     }
+    if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;}
+    prev=cur;
+    if(unlink(kShow)==0&&cur){
+        plogv("camera window closed, parking view on",g_pdcOn?1:0);
+        if(!e->holdFocused){g_back=true;unlink(kLeave);e->back("camera gone");}
+    }
+    if(later){later=false;e->back("postponed");}
     e->app->post(this,500);
 }
 Entry entry;
@@ -296,19 +313,19 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
     static int last=-100;
     if(st==last)return true;
     last=st;
-    plog("PDCStatus",st);
+    plogv("PDCStatus",st);
     if(st==1){
         g_pdcOn=true;
-        g_pdcFromCarPlay=access(kHold,F_OK)==0||entry.holdFocused||now_ms()-g_pageLeftMs<3000;
-        plog("parking view on, CarPlay was on screen",g_pdcFromCarPlay?1:0);
+        if(access(kHold,F_OK)==0||entry.holdFocused||g_leftByHmi)g_back=true;
+        plogv("parking view on, back wanted",g_back?1:0);
         if(access(kHold,F_OK)==0)entry.hide("parking view on -> hide");
     }else if(g_pdcOn){
         g_pdcOn=false;
-        if(g_pdcFromCarPlay&&live()&&access(kLeave,F_OK)!=0){
-            if(entry.holdFocused){touch(kHold);plog("parking view off: CarPlay shown again");}
-            else{entry.watcher.want=true;entry.watcher.tries=0;entry.watcher.lastTryMs=0;plog("parking view off: back to CarPlay");}
+        plogv("parking view off, back wanted",g_back?1:0);
+        if(g_back&&live()){
+            if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
+            else entry.back("parking view off");
         }
-        g_pdcFromCarPlay=false;
     }
     return true;
 }
@@ -341,7 +358,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     plog("create, start count",boots+1);
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
     entry.app=app;entry.stopping=false;entry.polling=false;
-    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.verifier.e=&entry;entry.verifier.pending=false;
+    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.buttonShown=-1;
     entry.entryFocused=entry.holdFocused=entry.holdVisible=false;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
     bmw::ActionDelegate onHold={&entry,&Entry::holdFocus};
@@ -350,8 +367,8 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kHoldState,kFocus,onHold);
     app->addHandler(kHoldState,kVisible,onHoldVisible);
     created=true;
-    g_pdcOn=false;g_pdcFromCarPlay=false;
-    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.want=false;
+    g_pdcOn=false;g_back=false;g_leftByHmi=false;
+    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
         typedef bool (*StartFn)(bmw::PluginApp*);
@@ -379,7 +396,7 @@ void destroy(bmw::IPluginApp* p) {
     if(!created)return;
     entry.stopping=true;
     unlink(kHold);
-    entry.checker.e=0;entry.verifier.e=0;entry.watcher.e=0;g_cds.app=0;
+    entry.checker.e=0;entry.watcher.e=0;g_cds.app=0;
     delete reinterpret_cast<bmw::PluginApp*>(p);
     entry.app=0;
     created=false;

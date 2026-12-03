@@ -11,7 +11,8 @@ template<class T> class BasicString { public: BasicString(const T*); BasicString
 template<> BasicString<char>::BasicString(const char*){} template<> BasicString<char>::BasicString(const BasicString&){} template<> BasicString<char>::~BasicString(){}
 class Runnable { public: virtual ~Runnable(){} virtual void run()=0; };
 class IDispatcher; class Bundle; class IPluginApp;
-class Parcel { public: bool readBool(bool&) const; bool v; };
+class Parcel { public: Parcel(){} explicit Parcel(bool); bool readBool(bool&) const; void setDataPos(unsigned); bool v; uint32_t pad_[5]; };
+Parcel::Parcel(bool b){ v=b; } void Parcel::setDataPos(unsigned){}
 bool Parcel::readBool(bool& o) const { o=v; return true; }
 template<class R,class A1,class A2,class A3,class A4> struct Delegate { void* object; R (*stub)(void*,A1); };
 typedef Delegate<bool,const Parcel&,void,void,void> ActionDelegate;
@@ -20,14 +21,15 @@ CdsDelegate cds; bool cdsSet=false;
 class TextID { public: explicit TextID(unsigned); private: uint32_t s_[4]; };
 TextID::TextID(unsigned){}
 struct Q { long long at; Runnable* r; };
-std::vector<Q> q; std::map<unsigned,ActionDelegate> h; std::vector<unsigned> events; bool started=false;
+std::vector<Q> q; std::map<unsigned,ActionDelegate> h; std::vector<unsigned> events; std::map<unsigned,int> vis; bool started=false;
 long long ms(){ timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000LL+t.tv_nsec/1000000; }
 class PluginApp { public: PluginApp(IDispatcher&,BasicString<char>,const Bundle&,const Bundle&); ~PluginApp(); void post(Runnable*,unsigned); void triggerEvent(unsigned);
-  void updateModel(unsigned,const TextID&); void addHandler(unsigned,unsigned,const ActionDelegate&); bool start(); void cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate&); private: uint32_t o_[1024]; };
+  void updateModel(unsigned,const TextID&); void addHandler(unsigned,unsigned,const ActionDelegate&); void setProperty(unsigned,unsigned,const Parcel&); bool start(); void cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate&); private: uint32_t o_[1024]; };
 PluginApp::PluginApp(IDispatcher&,BasicString<char>,const Bundle&,const Bundle&){} PluginApp::~PluginApp(){}
 void PluginApp::post(Runnable* r,unsigned d){ Q x={ms()+d,r}; q.push_back(x); }
 void PluginApp::triggerEvent(unsigned e){ printf("[%lld] triggerEvent %u\n",ms()%100000,e); events.push_back(e); }
 void PluginApp::updateModel(unsigned,const TextID&){}
+void PluginApp::setProperty(unsigned c,unsigned pr,const Parcel& v){ if(pr==3) vis[c]=v.v?1:0; }
 void PluginApp::addHandler(unsigned st,unsigned ty,const ActionDelegate& d){ h[st*100+ty]=d; }
 bool PluginApp::start(){ started=true; return true; }
 void PluginApp::cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate& d){ if(!cdsSet){ cds=d; cdsSet=true; } }
@@ -50,9 +52,11 @@ int main(){
   unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH); unlink("/dev/shmem/cpd-plugin.log");
   bmw::IPluginApp* a=pluginAppInfo.create(*(bmw::IDispatcher*)0,"x",*(bmw::Bundle*)0,*(bmw::Bundle*)0);
   pump(6500); ck(bmw::events.empty(),"no event without a session");
+  ck(bmw::vis[12]==0&&bmw::vis[14]==0&&bmw::vis.count(12),"no phone: open button and separator hidden");
   focus(10,true); pump(1500); ck(bmw::events.empty(),"entry page without a session: no event");
   focus(10,false); focus(13,true); pump(700); ck(!has(H),"hold page without a session: picture stays hidden");
   mk(L); pump(1300); ck(has(H),"session starts on the hold page: picture shown");
+  ck(bmw::vis[12]==1&&bmw::vis[14]==1,"phone connected: open button and separator shown");
   ck(bmw::events.empty(),"no event needed while the hold page has the focus");
   unlink(L); pump(700); ck(!has(H),"session ends on the hold page: picture hidden");
   mk(L); pump(700); ck(has(H),"session back: picture shown again");
@@ -90,10 +94,20 @@ int main(){
   ck(bmw::events.size()==before+14,"fourteen BACK presses in a row: fourteen events, no loop guard");
   ck(has(H),"fourteen BACK presses: picture still shown");
   ck(bmw::events.back()==200+(bmw::events.size()-1)/10,"event pool: next event after ten uses");
-  pump(6000); ck(has(H),"no false 'ignored' verdict after the last return");
-  stamp(0); focus(13,false); pump(6500);
-  ck(!has(H),"event ignored by the HMI: hidden after 5 s");
-  size_t n3=bmw::events.size(); unsigned evIgnored=bmw::events.back();
-  mk(SH); pump(1500); ck(bmw::events.size()==n3+1&&bmw::events.back()==evIgnored+1,"after an ignored event the next one from the pool is used");
+  size_t n4=bmw::events.size();
+  pdc(1); pump(100); focus(13,false); pump(600); pdc(2); pump(700);
+  ck(bmw::events.size()==n4+1,"parking view off: one event at once");
+  pump(9000); ck(bmw::events.size()==n4+1,"event not taken by the HMI: no attempt by time");
+  pdc(1); pump(300); pdc(2); pump(700);
+  ck(bmw::events.size()==n4+2,"sensors on and off again: the return is still wanted, one more event");
+  focus(10,true); pump(1300);
+  ck(bmw::events.size()==n4+3,"the HMI lands on the entry page: event");
+  focus(10,false); focus(13,true); pump(600); ck(has(H),"back on the hold page: shown");
+  pdc(1); pump(300); pdc(2); pump(700); ck(has(H),"parking view over the held page: shown again without an event");
+  size_t n5=bmw::events.size();
+  pdc(1); pump(100); focus(13,false); pump(600); mk(LV); pdc(2); pump(1500);
+  ck(bmw::events.size()==n5,"MENU during the parking view: no return");
+  focus(10,true); pump(700); ck(bmw::events.size()==n5,"entry page after MENU: no jump");
+  unlink(L); pump(1200); ck(bmw::vis[12]==0,"phone gone: open button hidden");
   pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }
