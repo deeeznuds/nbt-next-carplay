@@ -233,7 +233,7 @@ public:
     HoldResult back(const char* why) {
         if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
         if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
-        plogv(why);
+        plog(why);
         return hold("back: hold",false);
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
@@ -341,8 +341,9 @@ void Watcher::run() {
     }
     if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
     if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
-        if(backTries>30){backTries=0;g_back=false;plogv("back given up: the HMI did not take 30 requests");}
-        else if(e->back("back: again")!=Entry::kRefused)++backTries;
+        ++backTries;
+        if(backTries<=40||backTries%4==0)e->back("back: again");
+        if(backTries==41)plogv("back: the HMI has not taken 20 requests, asking every 2 s now");
     }
     if(!g_back)backTries=0;
     e->app->post(this,500);
@@ -369,7 +370,7 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
         plogv("parking view off, back wanted",g_back?1:0);
         if(g_back&&live()){
             if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
-            else if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;
+            else{plogv("back: asking the HMI");if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;}
         }
     }
     return true;

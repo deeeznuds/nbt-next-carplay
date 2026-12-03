@@ -1484,6 +1484,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
     if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
+    if(unlink("/var/carplay_hw_once") == 0){ g_hw = 1; printf("hw: /var/carplay_hw_once taken, hardware video for this start only\n"); fflush(stdout); }
     if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
     if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
     else if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
