@@ -81,6 +81,9 @@ int main(){
   ck(bmw::events.size()==3,"new session: one automatic event");
   focus(13,true); pump(600); focus(13,false); pump(600); ck(!has(H),"camera took the screen: hidden");
   size_t n0=bmw::events.size(); mk(SH); pump(1500); ck(bmw::events.size()==n0+1,"camera gone: event");
+  focus(13,true); pump(600); mk(LV); focus(13,false); pump(600); size_t nc=bmw::events.size(); mk(SH); pump(1500);
+  ck(bmw::events.size()==nc,"camera gone after MENU: no return");
+  focus(10,true); pump(300); focus(10,false);
   focus(13,true); pump(600); ck(has(H),"held before the parking view");
   pdc(1); pump(300); ck(!has(H),"parking view: hidden");
   pump(1500); ck(!has(H),"parking view: stays hidden while the hold page has the focus");

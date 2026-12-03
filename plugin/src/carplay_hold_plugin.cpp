@@ -297,7 +297,7 @@ void Watcher::run() {
     prev=cur;
     if(unlink(kShow)==0&&cur){
         plogv("camera window closed, parking view on",g_pdcOn?1:0);
-        if(!e->holdFocused){g_back=true;unlink(kLeave);e->back("camera gone");}
+        if(!e->holdFocused){if(g_leftByHmi)g_back=true;e->back("camera gone");}
     }
     if(later){later=false;e->back("postponed");}
     e->app->post(this,500);
