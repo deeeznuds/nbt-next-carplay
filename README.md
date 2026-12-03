@@ -27,12 +27,16 @@ Needs the `nbt-toolchain` repository next to this one (or its path in `NBT_TC`),
 |---|---|
 | Turn the controller | Previous / next element |
 | Push the controller | Select |
-| Tilt | Up, down, left, right |
-| BACK | Back; held 0.7 s: CarPlay home |
+| Tilt up, down | Up, down |
+| Tilt right, left | Next, previous track |
+| BACK | CarPlay home |
+| OPTION, RADIO, NAV | Nothing; CarPlay stays on screen |
 | MEDIA | Play / pause |
-| COM | Siri |
-| MENU, OPTION, NAV, MAP | Leave to the BMW menu |
+| TEL | Siri |
+| MENU | Leave to the BMW menu (the only key that leaves) |
 | Steering wheel roller | Next / previous track |
+
+CarPlay is opened from Multimedia > CarPlay > Open CarPlay. It also comes up by itself when the phone connects, after the rear camera and after the parking view.
 
 ## Licence note
 

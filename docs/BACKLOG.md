@@ -3,11 +3,13 @@
 ## Known problems
 
 - **NO VIDEO and reboot on some starts.** The plugin starts `cpd` about 12 s after the HMI loads, sometimes while Early Video still owns window 1024. The daemon takes the window over; when Early Video shuts down 10 to 30 s later, the driver dies. Fix: the daemon must wait until window 1024 is free (`WalControl info` lists the windows) before creating it. Needs the output of `WalControl info` from the car first.
-- **Menu entry does not always open CarPlay, BACK can drop out of CarPlay.** The plugin has two focus events, so about 22 moves per HMI start, and BACK is "history back" for the HMI. Fixed in the branch with daemon hold6 and plugin v6, not tested on the car yet.
 - **Volume cannot be turned down to 0** with the browser audio source.
 - **CarPlay appears late after the head unit wakes.**
 
 ## Open work
+
+- Daemon hold6 and plugin v6 (new keys, focus event pool, Open CarPlay button) pass the host scenarios but are not tested on the car yet.
+- The daemon no longer has the mode without the plugin. Without a working plugin it never shows the picture; roll back to the previous daemon in that case.
 
 - Disabled state and busy ring for the "Open CarPlay" button: needs `libAppFramework.A.so` and `libCoreFramework.A.so` from this head unit to check `PluginApp::setProperty`.
 - Stock microphone with its processing for Siri and calls. Lowest priority.

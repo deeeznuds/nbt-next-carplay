@@ -26,6 +26,8 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 
 - The head unit has no `/dev/snd`. PCM goes through `liba2i_client.so` (A2I shared-memory packages).
 - Default: 48 kHz stereo to `input_stereo_3`, the input of the head unit's "browser" audio source. The source is put on the speakers by asking the car's ConnectionMaster (MOST FBlock 0x03) to build connection 0xB8, and removed after 10 s of silence and on exit.
+- The audio header is `decodeType u32`, `volume float`, `audioType u32`. A 1-byte payload is a command, a 4-byte payload is a volume command (`volume` to reach over `volumeDuration` seconds for that `audioType`), anything longer is PCM.
+- Two streams are mixed: `audioType` 1 (media) and everything else (notifications, navigation, Siri) each have their own buffer and gain. The dongle's volume commands ramp the gain, so media is lowered while the other stream plays. Gains go back to 1 when a phone connects. The mixing maths is in `daemon/amix.h`.
 - Fallback (`/var/carplay_noasrc`): float PCM to `input_multich_0` while a silent track plays in the head unit's own player, with MME output 4 detached from zone 4 while the daemon runs.
 
 ### Controller
@@ -42,7 +44,10 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - An HMI plugin (`PluginApp` of the head unit's `libAppFramework.A.so`), described by `NbtCarPlay.xml`: a "CarPlay" entry under Multimedia, an entry page and an inert hold page.
 - While iDrive sits on the hold page nothing in the BMW menus can react to turns, pushes and tilts. The plugin then keeps `/dev/shmem/cpd-hold`; the daemon shows the picture and forwards the controller only while that file exists.
 - Hard keys cannot be blocked by a plugin: the HMI always handles them itself.
-- The plugin moves iDrive to the hold page with RHMI focus events. The HMI performs each focus event of an app at most 11 times per start ("FocusEvent counter > 10" in `HmiMain3D`).
+- The entry page has an "Open CarPlay" button whose action leads to the hold page; the HMI itself makes that move.
+- Everywhere else the plugin moves iDrive to the hold page with RHMI focus events. The HMI performs each focus event of an app at most 11 times per start ("FocusEvent counter > 10" in `HmiMain3D`), so the page description holds a pool of 500 events and the plugin uses each one 10 times.
+- BACK, OPTION, MEDIA, COM and tilt left / right belong to CarPlay, but the HMI still acts on them (BACK and tilt left go back in its history). The daemon stamps `cpd-rehold` with the time of the press; when the hold page loses the focus within 2 s of it, the plugin sends one focus event and keeps the picture on screen.
+- With the hold page open and no session, the picture stays hidden and appears when the session starts.
 - Parking view: the plugin listens to the car data property `sensors.PDCStatus` (1 = parking view on screen), hides CarPlay while it is on and brings it back afterwards.
 - The plugin starts `cpd` itself about 12 s after the HMI loads it, earlier than `customer.sh`.
 - Safety: three HMI runs in a row shorter than 45 s switch the plugin off (`boots` file).
@@ -54,9 +59,9 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 | `cpd-live` | daemon | A CarPlay session is delivering video |
 | `cpd-hold` | plugin | The hold page has the focus: show the picture, take the controller |
 | `cpd-leave` | daemon | A key that leaves CarPlay was pressed |
-| `cpd-rehold` | daemon | A key CarPlay keeps was pressed: return to the hold page |
+| `cpd-rehold` | daemon | Time stamp of the last key CarPlay keeps: return to the hold page if it is lost within 2 s |
 | `cpd-show` | daemon | The camera is gone and CarPlay was on screen before it |
 
 ## Tests
 
-`./build.sh test` builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
+`./build.sh test` runs the mixer checks (`daemon/test/amix_test.cpp`), then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.

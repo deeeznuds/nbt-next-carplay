@@ -35,10 +35,15 @@ plugin_test() {
     "$OUT/plugin_test"
 }
 
+daemon_test() {
+    g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
+    "$OUT/amix_test"
+}
+
 case "$1" in
     daemon) daemon ;;
     plugin) plugin ;;
-    test) plugin_test ;;
+    test) daemon_test; plugin_test ;;
     all) daemon; plugin ;;
     *) echo "usage: $0 daemon|plugin|test|all"; exit 1 ;;
 esac
