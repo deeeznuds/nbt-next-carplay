@@ -580,18 +580,14 @@ static void walctl(const char *args){
     if(system(cmd) != 0){ printf("video: WalControl %s failed\n", args); fflush(stdout); }
 }
 #define F_SHOW "/dev/shmem/cpd-show"
-static volatile int g_cam_resume = 0;
-static volatile long g_grab_off_ms = -100000, g_leave_ms = -100000;
 static long ms_now(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return ts.tv_sec*1000L+ts.tv_nsec/1000000L; }
 static void cam_hide(void){
-    { long t = ms_now(); g_cam_resume = g_grab || (t - g_grab_off_ms < 3000 && t - g_leave_ms > 3000); }
     g_cam_active = 1; walctl("1024 visible 0");
     printf("wal: camera %lu visible, hiding CarPlay\n", g_cam); fflush(stdout);
 }
 static void cam_restore(void){
-    if(g_cam_resume){ g_cam_resume = 0; int fd = open(F_SHOW, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(fd >= 0) close(fd);
-        printf("wal: camera gone, asking the plugin to bring CarPlay back\n"); fflush(stdout); }
-    if(!g_grab){ g_cam_active = 0; printf("wal: camera gone, CarPlay stays minimized\n"); fflush(stdout); return; }
+    if(!g_grab){ g_cam_active = 0; int fd = open(F_SHOW, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(fd >= 0) close(fd);
+        printf("wal: camera gone, the plugin is told\n"); fflush(stdout); return; }
     g_cam_active = 0; walctl("zorder 1024 100"); walctl("1024 visible 1"); G.shown_win = 1;
     printf("wal: camera gone, CarPlay restored\n"); fflush(stdout);
 }
@@ -1057,6 +1053,9 @@ static void hw_text(const char *path, const char *text){
 static volatile int g_hw_nudge = 0;
 static volatile long g_hw_idle_ms = 0;
 static int g_hw_show_s = 0;
+static void hw_evidence(void){
+    if(system("(tail -25 " HW_DIR "/decoder.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
+}
 static void *hw_ctl_thread(void *){
     int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, value_at = 0, nudged = 0;
     while(!g_quit){
@@ -1076,8 +1075,13 @@ static void *hw_ctl_thread(void *){
         if(l && !asked){ asked = 1; send_key(12); }
         if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
         if(!l) asked = 0;
+        if(access(HW_DIR "/camera.gone", F_OK) == 0){ unlink(HW_DIR "/camera.gone");
+            if(!g_grab) ftouch(F_SHOW);
+            printf("hw: camera gone, %s\n", g_grab ? "the hold page has the focus" : "the plugin is told"); fflush(stdout);
+            hw_evidence(); }
         if(l && !stall_said && t - g_hw_idle_ms > 10000){ stall_said = 1;
-            printf("hw: the decoder has not taken the stream for 10 s\n"); fflush(stdout); }
+            printf("hw: the decoder has not taken the stream for 10 s\n"); fflush(stdout);
+            hw_evidence(); }
         if(stall_said && t - g_hw_idle_ms < 1000){ stall_said = 0;
             printf("hw: the decoder takes the stream again\n"); fflush(stdout); }
         usleep(50000);
@@ -1179,7 +1183,7 @@ static void *cmd_thread(void *){
         usleep(100000);
         {
             int want = access(F_HOLD, F_OK) == 0;
-            if(want != g_grab){ g_grab = want; if(!want){ long t = ms_now(); g_grab_off_ms = t; if(g_cam_active && t - g_leave_ms > 3000) g_cam_resume = 1; }
+            if(want != g_grab){ g_grab = want;
                 if(want){ g_ar_want = now_us(); session_show(); } else session_hide();
                 printf("hold: iDrive %s the hold page -> CarPlay %s\n", want ? "is on" : "left", want ? "shown" : "hidden"); fflush(stdout); }
         }
@@ -1240,7 +1244,7 @@ static void knob_hardkey(int slot, int down){
     switch(slot){
         case 1: fstamp(F_REHOLD); send_key(200); break;
         case 2: fstamp(F_REHOLD); break;
-        case 0: g_leave_ms = ms_now(); ftouch(F_LEAVE); break;
+        case 0: ftouch(F_LEAVE); break;
         case 4: fstamp(F_REHOLD); send_key(203); break;
         case 6: fstamp(F_REHOLD); send_key(5); break;
         default: fstamp(F_REHOLD); break;
