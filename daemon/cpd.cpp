@@ -467,6 +467,8 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
 static int g_hw_value = 18;
+static char g_hw_bin[96] = HW_BIN;
+static int g_hw_fps = 30;
 #define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static volatile long g_hw_video_ms = 0;
@@ -1111,8 +1113,8 @@ static void *hw_thread(void *){
     else if(access(HW_DIR "/started", F_OK) == 0){
         printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
         g_vready = 1; return 0;
-    } else if(access(HW_BIN, X_OK) != 0){
-        printf("hw: " HW_BIN " is missing\n"); fflush(stdout);
+    } else if(access(g_hw_bin, X_OK) != 0){
+        printf("hw: %s is missing\n", g_hw_bin); fflush(stdout);
         g_vready = -1; return 0;
     } else {
         { struct stat st; if(stat("/var/carplay_dec.log", &st) == 0 && st.st_size > 512 * 1024){ if(truncate("/var/carplay_dec.log", 0) != 0){} } }
@@ -1120,8 +1122,8 @@ static void *hw_thread(void *){
         ftouch(HW_DIR "/started");
         ftouch(HW_DIR "/nostale");
         char cmd[512];
-        snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib " HW_BIN
-                 " --input %s --size 1280x480 --fps 30 --hw </dev/null >>/var/carplay_dec.log 2>&1 & echo $! > " HW_DIR "/pid", fifo);
+        snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib %s"
+                 " --input %s --size 1280x480 --fps %d --hw </dev/null >>/var/carplay_dec.log 2>&1 & echo $! > " HW_DIR "/pid", g_hw_bin, fifo, g_hw_fps);
         const int rc = system(cmd);
         printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
     }
@@ -1457,6 +1459,8 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
           else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwbin=", 6)) snprintf(g_hw_bin, sizeof g_hw_bin, "%s", eq+1);
+          else if(!strncmp(argv[i], "hwfps=", 6)) g_hw_fps = atoi(eq+1) == 60 ? 60 : 30;
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
