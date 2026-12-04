@@ -86,7 +86,12 @@ bool peek(unsigned at,void* out,unsigned n) {
     close(fd);
     return ok;
 }
-bool same(unsigned at,const unsigned char* code) { unsigned char b[kCodeBytes]; return peek(at,b,kCodeBytes)&&memcmp(b,code,kCodeBytes)==0; }
+bool same(unsigned at,const unsigned char* code) {
+    unsigned char b[kCodeBytes];
+    if(!peek(at,b,kCodeBytes))return false;
+    for(unsigned i=0;i<kCodeBytes;++i)if(b[i]!=code[i])return false;
+    return true;
+}
 bool slot(unsigned vtable,unsigned offset,unsigned fn) { unsigned v=0; return peek(vtable+offset,&v,4)&&v==fn; }
 int find() {
     if(g_stateManager)return 0;
