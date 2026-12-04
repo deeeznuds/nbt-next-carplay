@@ -1074,6 +1074,8 @@ static void *hw_ctl_thread(void *){
         if(l && !asked){ asked = 1; send_key(12); }
         if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
         if(!l) asked = 0;
+        if(access(HW_DIR "/keyframe", F_OK) == 0){ unlink(HW_DIR "/keyframe"); send_key(12);
+            printf("hw: key frame asked for the decoder\n"); fflush(stdout); }
         if(access(HW_DIR "/camera.gone", F_OK) == 0){ unlink(HW_DIR "/camera.gone");
             if(!g_grab) ftouch(F_SHOW);
             printf("hw: camera gone, %s\n", g_grab ? "the hold page has the focus" : "the plugin is told"); fflush(stdout);
