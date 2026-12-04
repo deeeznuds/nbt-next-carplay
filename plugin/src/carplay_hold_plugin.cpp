@@ -195,8 +195,9 @@ bool g_pdcOn=false, g_back=false, g_leftByHmi=false;
 class Entry;
 class Watcher : public bmw::Runnable {
 public:
-    Entry* e; bool prev, later; int backTries;
-    Watcher():e(0),prev(false),later(false),backTries(0) {}
+    Entry* e; bool prev, want; int tries; long long lastTryMs;
+    Watcher():e(0),prev(false),want(false),tries(0),lastTryMs(0) {}
+    void ask() { want=true;tries=0;lastTryMs=0; }
     void run();
 };
 class Checker : public bmw::Runnable {
@@ -229,12 +230,6 @@ public:
         v->setDataPos(0);app->setProperty(kOpenButton,kPropVisible,*v);
         v->setDataPos(0);app->setProperty(kSeparator,kPropVisible,*v);
         plog("open button visible",on?1:0);
-    }
-    HoldResult back(const char* why) {
-        if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
-        if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
-        plog(why);
-        return hold("back: hold",false);
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
@@ -287,7 +282,7 @@ public:
         e->holdFocused=focused;
         plog("hold focus",focused);
         if(focused){
-            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;e->answered=true;e->watcher.backTries=0;
+            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;e->answered=true;
             if(g_pdcOn)g_back=true; else{if(g_back)plogv("hold page has the focus, back done");g_back=false;if(live())touch(kHold);}
             e->startPolling(500);
         }else{e->checker.late=false;e->check(0);}
@@ -328,24 +323,27 @@ void Watcher::run() {
     if(!e||e->stopping||!e->app)return;
     const bool cur=live();
     if(cur!=prev||e->buttonShown<0)e->showButton(cur);
-    if(cur&&!prev){
-        plogv("auto: CarPlay session started");
-        if(g_pdcOn)g_back=true;
-        else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater)later=true;
-    }
-    if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;}
+    if(cur&&!prev){ask();plogv("auto: CarPlay session started");}
+    if(!cur&&prev){g_back=false;g_leftByHmi=false;}
+    if(!cur)want=false;
     prev=cur;
     if(unlink(kShow)==0&&cur){
-        plogv("camera window closed, parking view on",g_pdcOn?1:0);
-        if(!e->holdFocused){if(g_leftByHmi)g_back=true;if(e->back("camera gone")!=Entry::kRefused)backTries=1;}
+        if(g_leftByHmi)g_back=true;
+        plogv("camera window closed, back wanted",g_back?1:0);
+        if(g_back&&!e->holdFocused){
+            if(g_pdcOn)plogv("camera window closed: waiting for the parking view to end");
+            else ask();
+        }
     }
-    if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
-    if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
-        ++backTries;
-        if(backTries<=40||backTries%4==0)e->back("back: again");
-        if(backTries==41)plogv("back: the HMI has not taken 20 requests, asking every 2 s now");
+    if(want&&e->holdFocused)want=false;
+    if(want&&access(kLeave,F_OK)==0){want=false;g_back=false;plogv("auto: dropped, MENU was pressed");}
+    if(want&&!g_pdcOn){
+        const long long tm=now_ms();
+        if(tries==0||tm-lastTryMs>=7000){
+            if(tries>=2){want=false;plogv("auto: the HMI did not take two requests, stopped");}
+            else if(e->hold("auto: hold")!=Entry::kLater){++tries;lastTryMs=tm;plogv("auto: request sent, number",tries);}
+        }
     }
-    if(!g_back)backTries=0;
     e->app->post(this,500);
 }
 Entry entry;
@@ -370,7 +368,7 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
         plogv("parking view off, back wanted",g_back?1:0);
         if(g_back&&live()){
             if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
-            else{plogv("back: asking the HMI");if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;}
+            else{entry.watcher.ask();plogv("parking view off: back to CarPlay on the next pass");}
         }
     }
     return true;
@@ -418,7 +416,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kRestartGoState,kFocus,onRestartGo);
     created=true;
     g_pdcOn=false;g_back=false;g_leftByHmi=false;
-    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;entry.watcher.backTries=0;entry.answered=true;entry.checker.late=false;
+    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.want=false;entry.watcher.tries=0;entry.watcher.lastTryMs=0;entry.answered=true;entry.checker.late=false;
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
         typedef bool (*StartFn)(bmw::PluginApp*);
