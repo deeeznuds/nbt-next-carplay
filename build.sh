@@ -35,6 +35,17 @@ plugin_test() {
     "$OUT/plugin_test"
 }
 
+hmi_test() {
+    HMI="${NBT_HMI_BIN:-$ROOT/../hmix/HmiMain3D.bin}"
+    [ -f "$HMI" ] || { echo "hmi calls: skipped, no unpacked HmiMain3D (set NBT_HMI_BIN)"; return 0; }
+    T="$OUT/hmi_calls"
+    rm -rf "$T" && mkdir -p "$T"
+    awk '/^namespace hmi \{/{p=1;next} /^#else/{p=0} p&&!/^#ifdef __QNXNTO__/{print}' "$ROOT/plugin/src/carplay_hold_plugin.cpp" > "$T/hmi_block.inc"
+    g++ -m32 -O1 -w -nostdlib -static -ffreestanding -fno-exceptions -fno-rtti -fno-pie -no-pie -fno-stack-protector \
+        -fno-asynchronous-unwind-tables -Wl,-Ttext-segment=0x40000000 -I "$T" "-DHMI_BIN=\"$HMI\"" -o "$T/hmi_calls" "$ROOT/plugin/test/hmi_calls.cpp"
+    "$T/hmi_calls"
+}
+
 daemon_test() {
     g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
     "$OUT/amix_test"
@@ -43,7 +54,7 @@ daemon_test() {
 case "$1" in
     daemon) daemon ;;
     plugin) plugin ;;
-    test) daemon_test; plugin_test ;;
+    test) daemon_test; hmi_test; plugin_test ;;
     all) daemon; plugin ;;
     *) echo "usage: $0 daemon|plugin|test|all"; exit 1 ;;
 esac

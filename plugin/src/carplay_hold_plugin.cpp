@@ -64,6 +64,59 @@ private:
     uint32_t opaque_[1024];
 };
 }
+namespace hmi {
+#ifdef __QNXNTO__
+const unsigned kFwGuard=0x98c0f50, kFwContext=0x98c101c, kIntegrator=0x99a17cc;
+const unsigned kStateManagerVtable=0x9619228, kIntegratorVtable=0x960bd00;
+const unsigned kForceState=0x8984888, kRequestState=0x8989ab8, kFocusStateId=0x898d916, kOtherThread=0x891acfe;
+const unsigned kTextFirst=0x805b5e0, kTextEnd=0x94472a0, kRodataFirst=0x94472c0, kRodataEnd=0x985f444;
+const unsigned kStateManagerService=10, kTreeOffset=0x6c, kBusyOffset=0x2f, kQueuedOffset=0x30;
+const int kFocusRoot=-0x400;
+const unsigned kCodeBytes=24;
+const unsigned char kForceStateCode[kCodeBytes]={0x55,0x89,0xe5,0x53,0x83,0xec,0x1c,0x8b,0x5d,0x08,0x6a,0x01,0x53,0xe8,0xcc,0xff,0xff,0xff,0x83,0xc4,0x0c,0x8b,0x03,0x6a};
+const unsigned char kRequestStateCode[kCodeBytes]={0x55,0x89,0xe5,0x57,0x56,0x53,0x81,0xec,0xac,0x00,0x00,0x00,0x8b,0x5d,0x08,0x8a,0x45,0x10,0x88,0x85,0x57,0xff,0xff,0xff};
+const unsigned char kFocusStateIdCode[kCodeBytes]={0x55,0x89,0xe5,0x83,0xec,0x08,0x8b,0x55,0x08,0x8b,0x45,0x0c,0x83,0xf8,0xfb,0x74,0x23,0x7f,0x0e,0x3d,0x00,0xfc,0xff,0xff};
+const unsigned char kOtherThreadCode[kCodeBytes]={0x55,0x89,0xe5,0x53,0x83,0xec,0x04,0xe8,0x64,0x14,0x09,0x00,0x89,0xc3,0x8b,0x45,0x08,0x8b,0x80,0x98,0x01,0x00,0x00,0x83};
+void* g_stateManager=0;
+void* g_integrator=0;
+bool peek(unsigned at,void* out,unsigned n) {
+    int fd=open("/proc/self/as",O_RDONLY);
+    if(fd<0)return false;
+    const bool ok=lseek(fd,(off_t)at,SEEK_SET)==(off_t)at&&read(fd,out,n)==(ssize_t)n;
+    close(fd);
+    return ok;
+}
+bool same(unsigned at,const unsigned char* code) { unsigned char b[kCodeBytes]; return peek(at,b,kCodeBytes)&&memcmp(b,code,kCodeBytes)==0; }
+bool slot(unsigned vtable,unsigned offset,unsigned fn) { unsigned v=0; return peek(vtable+offset,&v,4)&&v==fn; }
+int find() {
+    if(g_stateManager)return 0;
+    if(!same(kForceState,kForceStateCode)||!same(kRequestState,kRequestStateCode))return -1;
+    if(!same(kFocusStateId,kFocusStateIdCode)||!same(kOtherThread,kOtherThreadCode))return -1;
+    if(!slot(kStateManagerVtable,0x34,kForceState)||!slot(kStateManagerVtable,0x2c,kRequestState))return -2;
+    if(!slot(kIntegratorVtable,0x7c,kOtherThread))return -2;
+    unsigned char guard=0; unsigned ctx=0,integrator=0,vt=0,get=0;
+    if(!peek(kFwGuard,&guard,1)||!guard)return 1;
+    if(!peek(kFwContext,&ctx,4)||!ctx)return 2;
+    if(!peek(kIntegrator,&integrator,4)||!integrator)return 3;
+    if(!peek(integrator,&vt,4)||vt!=kIntegratorVtable)return -3;
+    if(((bool(*)(void*))kOtherThread)((void*)integrator))return -4;
+    if(!peek(ctx,&vt,4)||vt<kRodataFirst||vt>=kRodataEnd)return -5;
+    if(!peek(vt+0x10,&get,4)||get<kTextFirst||get>=kTextEnd)return -6;
+    void* const sm=((void*(*)(void*,unsigned))get)((void*)ctx,kStateManagerService);
+    if(!sm)return 4;
+    if(!peek((unsigned)sm,&vt,4)||vt!=kStateManagerVtable)return -7;
+    g_integrator=(void*)integrator;
+    g_stateManager=sm;
+    return 0;
+}
+bool onThread() { return g_integrator&&!((bool(*)(void*))kOtherThread)(g_integrator); }
+int focus() { return ((int(*)(void*,int))kFocusStateId)((char*)g_stateManager+kTreeOffset,kFocusRoot); }
+bool busy() { const unsigned char* const s=(const unsigned char*)g_stateManager; return s[kBusyOffset]||s[kQueuedOffset]; }
+bool force(int state) { return ((bool(*)(void*,int))kForceState)(g_stateManager,state); }
+#else
+int find(); bool onThread(); int focus(); bool busy(); bool force(int);
+#endif
+}
 namespace {
 const char* const kLive="/dev/shmem/cpd-live";
 const char* const kLoading="/dev/shmem/cpd-loading";
@@ -79,6 +132,7 @@ const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3, kTxtLoading=10 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
+void touchSynced(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0){fsync(fd);close(fd);} }
 long now_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long)t.tv_sec; }
 long long now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long long)t.tv_sec*1000+t.tv_nsec/1000000; }
 void plog(const char* what,int a=0) {
@@ -205,20 +259,80 @@ public:
     Checker():e(0),pending(false),again(false),late(false) {}
     void run();
 };
+class Sampler : public bmw::Runnable {
+public:
+    Entry* e; bool pending;
+    Sampler():e(0),pending(false) {}
+    void run();
+};
+class Backer : public bmw::Runnable {
+public:
+    Entry* e; bool pending; const char* why;
+    Backer():e(0),pending(false),why("") {}
+    void run();
+};
 class Entry : public bmw::Runnable {
 public:
     enum HoldResult { kSent, kLater, kRefused };
+    enum ForceResult { kForced, kForceLater, kNotForced };
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
     unsigned shownText, holds, evIdx, evUses;
     int buttonShown;
     bool answered;
     long window; long long lastSideHoldMs, lastHoldMs;
+    int holdId, holdSeen, parkId, findTries, forces;
+    long forceWindow;
+    bool forceOff, forceFound;
     Checker checker;
     Watcher watcher;
+    Sampler sampler;
+    Backer backer;
     Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
-            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
-        checker.e=this; watcher.e=this;
+            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000),
+            holdId(0),holdSeen(0),parkId(0),findTries(0),forces(0),forceWindow(0),forceOff(false),forceFound(false) {
+        checker.e=this; watcher.e=this; sampler.e=this; backer.e=this;
+    }
+    bool hmiReady() {
+        if(forceOff)return false;
+        const int r=hmi::find();
+        if(r==0){
+            if(!forceFound){forceFound=true;plogv("force: HMI state manager found");}
+            return hmi::onThread();
+        }
+        if(r<0||++findTries>=120){forceOff=true;plogv("force: off, HMI check",r);}
+        return false;
+    }
+    void noteHold() {
+        if(!holdFocused||g_pdcOn||!hmiReady())return;
+        const int f=hmi::focus();
+        if(f<=0)return;
+        if(f!=holdSeen){holdSeen=f;return;}
+        if(f!=holdId){holdId=f;plogv("force: hold page state",f);}
+    }
+    void notePark() {
+        if(holdFocused||!g_pdcOn||!hmiReady())return;
+        const int f=hmi::focus();
+        if(f>0&&f!=holdId&&f!=parkId){parkId=f;plogv("force: parking page state",f);}
+    }
+    void sampleSoon() { if(!sampler.pending&&!stopping&&app){sampler.pending=true;app->post(&sampler,0);} }
+    void backSoon(const char* why) { if(!backer.pending&&!stopping&&app){backer.pending=true;backer.why=why;app->post(&backer,0);} }
+    ForceResult force() {
+        if(!hmiReady())return kNotForced;
+        const int f=hmi::focus();
+        if(holdId<=0||parkId<=0){plog("force: pages not known yet, focus state",f);return kNotForced;}
+        if(f==holdId)return kForced;
+        if(f!=parkId){plog("force: not on the parking page, state",f);return kNotForced;}
+        if(hmi::busy()){plog("force: state manager busy");return kForceLater;}
+        const long t=now_s();
+        if(t-forceWindow>=60){forceWindow=t;forces=0;}
+        if(++forces>3){plogv("force: more than 3 in a minute, not forced");return kNotForced;}
+        char p[160]; snprintf(p,sizeof(p),"%s/force",kDir);
+        touchSynced(p);
+        const bool ok=hmi::force(holdId);
+        unlink(p);
+        plogv("force: hold page requested from the parking page, result",ok?1:0);
+        return ok?kForced:kNotForced;
     }
     void showButton(bool on) {
         if(!app||buttonShown==(on?1:0))return;
@@ -234,6 +348,9 @@ public:
         if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
         if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
         plog(why);
+        const ForceResult r=force();
+        if(r==kForced)return kSent;
+        if(r==kForceLater)return kLater;
         return hold("back: hold",false);
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
@@ -290,7 +407,8 @@ public:
             unlink(kLeave);e->checker.again=false;g_leftByHmi=false;e->answered=true;e->watcher.backTries=0;
             if(g_pdcOn)g_back=true; else{if(g_back)plogv("hold page has the focus, back done");g_back=false;if(live())touch(kHold);}
             e->startPolling(500);
-        }else{e->checker.late=false;e->check(0);}
+            e->sampleSoon();
+        }else{e->holdSeen=0;e->checker.late=false;e->check(0);}
         return true;
     }
     static bool holdVisibility(void* self,const bmw::Parcel& p) {
@@ -300,6 +418,16 @@ public:
         return true;
     }
 };
+void Sampler::run() {
+    pending=false;
+    if(!e||e->stopping||!e->app)return;
+    e->noteHold();e->notePark();
+}
+void Backer::run() {
+    pending=false;
+    if(!e||e->stopping||!e->app)return;
+    e->back(why);
+}
 void Checker::run() {
     pending=false;
     if(!e||e->stopping||!e->app)return;
@@ -328,6 +456,7 @@ void Watcher::run() {
     if(!e||e->stopping||!e->app)return;
     const bool cur=live();
     if(cur!=prev||e->buttonShown<0)e->showButton(cur);
+    e->noteHold();e->notePark();
     if(cur&&!prev){
         plogv("auto: CarPlay session started");
         if(g_pdcOn)g_back=true;
@@ -365,12 +494,13 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
         if(access(kHold,F_OK)==0||entry.holdFocused||g_leftByHmi)g_back=true;
         plogv("parking view on, back wanted",g_back?1:0);
         if(access(kHold,F_OK)==0)entry.hide("parking view on -> hide");
+        entry.sampleSoon();
     }else if(g_pdcOn){
         g_pdcOn=false;
         plogv("parking view off, back wanted",g_back?1:0);
         if(g_back&&live()){
             if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
-            else{plogv("back: asking the HMI");if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;}
+            else{plogv("back: asking the HMI");entry.watcher.backTries=1;entry.backSoon("parking view off");}
         }
     }
     return true;
@@ -419,6 +549,15 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     created=true;
     g_pdcOn=false;g_back=false;g_leftByHmi=false;
     entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;entry.watcher.backTries=0;entry.answered=true;entry.checker.late=false;
+    entry.sampler.e=&entry;entry.sampler.pending=false;entry.backer.e=&entry;entry.backer.pending=false;
+    entry.holdId=entry.holdSeen=entry.parkId=entry.findTries=entry.forces=0;entry.forceWindow=0;entry.forceOff=false;entry.forceFound=false;
+    {
+        char fp[160];
+        snprintf(fp,sizeof(fp),"%s/noforce",kDir);
+        if(access(fp,F_OK)==0){entry.forceOff=true;plog("force: off ('noforce' file)");}
+        snprintf(fp,sizeof(fp),"%s/force",kDir);
+        if(access(fp,F_OK)==0){entry.forceOff=true;plogv("force: off, the last forced move did not finish ('force' file)");}
+    }
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
         typedef bool (*StartFn)(bmw::PluginApp*);
@@ -446,7 +585,7 @@ void destroy(bmw::IPluginApp* p) {
     if(!created)return;
     entry.stopping=true;
     unlink(kHold);
-    entry.checker.e=0;entry.watcher.e=0;g_cds.app=0;
+    entry.checker.e=0;entry.watcher.e=0;entry.sampler.e=0;entry.backer.e=0;g_cds.app=0;
     delete reinterpret_cast<bmw::PluginApp*>(p);
     entry.app=0;
     created=false;

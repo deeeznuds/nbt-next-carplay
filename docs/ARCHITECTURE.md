@@ -49,6 +49,10 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - BACK, OPTION, MEDIA, COM and tilt left / right belong to CarPlay, but the HMI still acts on them (BACK and tilt left go back in its history). The daemon stamps `cpd-rehold` with the time of the press; when the hold page loses the focus within 2 s of it, the plugin sends one focus event and keeps the picture on screen.
 - With the hold page open and no session, the picture stays hidden and appears when the session starts.
 - Parking view: the plugin listens to the car data property `sensors.PDCStatus` (1 = parking view on screen), hides CarPlay while it is on and brings it back afterwards.
+- State priority: `CHmiStateManager::requestState` refuses a state when the page on screen has a higher priority ("Priority of the request state to low"). The parking and camera page (`CParkingActivity`) has priority 101, or 104 when `REARVIEW_REGULATION` is coded; other pages have 0. The HMI itself leaves that page only with forced requests (`forceState`), and its own return after the parking view does not reach a plugin page: the parking page stays on screen, inactive, and focus events are ignored until MENU is pressed.
+- Forced return: the plugin runs inside `HmiMain3D`, so after the parking view it calls the HMI's own `forceState` for the hold page (`hmi` namespace in the plugin source). It learns the state numbers at run time with `getFocusStateID`: the hold page while it has the focus, the parking page while `PDCStatus` is 1. It forces only when the focus is still on that parking page, the state manager is idle and the call runs on the HMI thread; never from the sensor callback. Otherwise it falls back to focus events.
+- The addresses are those of the `HmiMain3D` of this head unit (unpacked md5 `eeb79381fe9fff0963cb7d35f8edd84f`). Before the first use the plugin reads its own process through `/proc/self/as`, compares 24 code bytes of every function and the vtable slots, and switches the forced return off when anything differs (`force: off, HMI check N` in the log; negative N is final, positive N means not initialised yet).
+- A `force` file is written to the plugin folder before the forced request and removed after it. If it is still there at the next start, the forced return stays off. A `noforce` file switches it off by hand. At most three forced requests a minute.
 - The plugin starts `cpd` itself about 12 s after the HMI loads it, earlier than `customer.sh`.
 - Safety: three HMI runs in a row shorter than 45 s switch the plugin off (`boots` file).
 
@@ -62,6 +66,18 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 | `cpd-rehold` | daemon | Time stamp of the last key CarPlay keeps: return to the hold page if it is lost within 2 s |
 | `cpd-show` | daemon | The camera is gone and CarPlay was on screen before it |
 
+### HMI functions used by the forced return
+
+| What | Address |
+|---|---|
+| `CHmiStateManager` vtable (`requestState` in slot 0x2c, `forceState` in slot 0x34) | 0x9619228 |
+| `CHmiStateManager::forceState(state)` | 0x8984888 |
+| `CHmiStateManager::requestState(state, history)` | 0x8989ab8 |
+| `CHmiStateTree::getFocusStateID(root)`, tree at state manager + 0x6c, root -0x400 | 0x898d916 |
+| Request in progress / queued request in progress, bytes of the state manager | +0x2f, +0x30 |
+| `LegacyFW` singleton guard, its `IHmiContext*` (service 10 is the state manager) | 0x98c0f50, 0x98c101c |
+| `IHmiIntegrator` instance pointer, `CHmiIntegrator` vtable, "called from another thread" (slot 0x7c) | 0x99a17cc, 0x960bd00, 0x891acfe |
+
 ## Tests
 
-`./build.sh test` runs the mixer checks (`daemon/test/amix_test.cpp`), then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
+`./build.sh test` runs the mixer checks (`daemon/test/amix_test.cpp`), then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time. With the unpacked `HmiMain3D` at hand (`NBT_HMI_BIN`, default `../hmix/HmiMain3D.bin`) it also maps that binary into a 32-bit host process and runs the plugin's HMI calls against the real machine code with fake objects (`plugin/test/hmi_calls.cpp`).

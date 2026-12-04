@@ -34,6 +34,11 @@ void PluginApp::addHandler(unsigned st,unsigned ty,const ActionDelegate& d){ h[s
 bool PluginApp::start(){ started=true; return true; }
 void PluginApp::cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate& d){ if(!cdsSet){ cds=d; cdsSet=true; } }
 }
+namespace hmi {
+int findCode=-1, focusState=0; bool busyFlag=false, forceOk=true, thread=true; std::vector<int> forced;
+int find(){ return findCode; } bool onThread(){ return thread; } int focus(){ return focusState; } bool busy(){ return busyFlag; }
+bool force(int s){ printf("[%lld] force %d\n",bmw::ms()%100000,s); forced.push_back(s); if(forceOk)focusState=s; return forceOk; }
+}
 struct PluginAppInfo { uint16_t major,minor; const char* name; const char* vendor;
   bmw::IPluginApp*(*create)(bmw::IDispatcher&,const char*,const bmw::Bundle&,const bmw::Bundle&); void(*destroy)(bmw::IPluginApp*); };
 extern "C" PluginAppInfo pluginAppInfo;
@@ -118,5 +123,56 @@ int main(){
   focus(10,false); focus(21,true); pump(200); ck(!has(RS),"question, cancel, then the restart page alone: nothing happens");
   focus(21,false); focus(20,true); pump(200); focus(20,false); focus(21,true); pump(200); ck(has(RS),"question then confirm: restart runs");
   unlink(RS); focus(21,false); focus(21,true); pump(200); ck(!has(RS),"restart page again without a new question: nothing happens");
+  ck(hmi::forced.empty(),"HMI state manager not recognised: nothing forced in the whole run");
   pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
+
+  const char* D="/var/opt/hmi/data/rw/Plugins/NbtCarPlay"; char FM[200]; snprintf(FM,sizeof(FM),"%s/force",D);
+  char cmd[300]; snprintf(cmd,sizeof(cmd),"mkdir -p %s && rm -f %s/force %s/noforce %s/boots %s/off",D,D,D,D,D); if(system(cmd)){}
+  const int HOLD=1300, PARK=858;
+  bmw::q.clear(); bmw::events.clear(); bmw::h.clear(); bmw::cdsSet=false; hmi::findCode=0;
+  a=pluginAppInfo.create(*(bmw::IDispatcher*)0,"x",*(bmw::Bundle*)0,*(bmw::Bundle*)0);
+  pump(6500); mk(L); pump(1300); ck(bmw::events.size()==1,"second run, session starts: one event");
+  hmi::focusState=HOLD; focus(13,true); pump(1300); ck(has(H),"second run: hold page shown");
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); ck(!has(H),"parking view on: hidden");
+  size_t ev=bmw::events.size();
+  pdc(2); ck(hmi::forced.empty(),"parking view off: nothing forced inside the sensor callback");
+  pump(200); ck(hmi::forced.size()==1&&hmi::forced[0]==HOLD,"parking view off: the hold page is forced once, at once");
+  ck(bmw::events.size()==ev,"forced return: no focus event sent");
+  focus(13,true); pump(2500); ck(has(H)&&hmi::forced.size()==1&&bmw::events.size()==ev,"after the forced return: shown, nothing more sent");
+
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); hmi::busyFlag=true; pdc(2); pump(700);
+  ck(hmi::forced.size()==1&&bmw::events.size()==ev,"state manager busy: not forced, no event");
+  hmi::busyFlag=false; pump(1200); ck(hmi::forced.size()==2,"state manager free again: forced on a later pass");
+  focus(13,true); pump(600); ck(has(H),"return after a busy state manager: shown");
+
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); hmi::focusState=777; pdc(2); pump(300);
+  ck(hmi::forced.size()==2&&bmw::events.size()==ev+1,"another page after the parking view: not forced, plain request");
+  hmi::focusState=HOLD; focus(13,true); pump(1200);
+
+  hmi::thread=false;
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); pdc(2); pump(300);
+  ck(hmi::forced.size()==2&&bmw::events.size()==ev+2,"not on the HMI thread: not forced, plain request");
+  hmi::thread=true; hmi::focusState=HOLD; focus(13,true); pump(1200);
+
+  hmi::forceOk=false;
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); pdc(2); pump(300);
+  ck(hmi::forced.size()==3&&bmw::events.size()==ev+3,"forced move refused by the HMI: plain request follows");
+  ck(!has(FM),"forced move returned: no 'force' file left");
+  hmi::forceOk=true; hmi::focusState=HOLD; focus(13,true); pump(1200);
+
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); pdc(2); pump(300);
+  ck(hmi::forced.size()==3&&bmw::events.size()==ev+4,"fourth forced move in one minute: not forced, plain request instead");
+  hmi::focusState=HOLD; focus(13,true); pump(600);
+
+  hmi::focusState=PARK; pdc(1); pump(700); pdc(2); pump(700);
+  ck(hmi::forced.size()==3&&bmw::events.size()==ev+4&&has(H),"parking view while the hold page keeps the focus: nothing forced, shown again");
+  pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
+
+  mk(FM); bmw::q.clear(); bmw::events.clear(); bmw::h.clear(); bmw::cdsSet=false; hmi::forced.clear();
+  a=pluginAppInfo.create(*(bmw::IDispatcher*)0,"x",*(bmw::Bundle*)0,*(bmw::Bundle*)0);
+  pump(6500); mk(L); pump(1300); hmi::focusState=HOLD; focus(13,true); pump(1300);
+  hmi::focusState=PARK; focus(13,false); pump(60); pdc(1); pump(700); ev=bmw::events.size(); pdc(2); pump(300);
+  ck(hmi::forced.empty()&&bmw::events.size()==ev+1,"'force' file left by an unfinished move: never forced, plain request");
+  pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
+  snprintf(cmd,sizeof(cmd),"rm -f %s/force %s/boots",D,D); if(system(cmd)){}
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }
