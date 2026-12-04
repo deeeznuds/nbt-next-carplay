@@ -22,6 +22,7 @@
       <textIdModel id="25" textId="9" preinst="false"/>
     </models>
     <events>
+      <popupEvent id="190" priority="3" target="50"/>
       <focusEvent id="200" target="13"/>
       <focusEvent id="201" target="13"/>
       <focusEvent id="202" target="13"/>
@@ -549,6 +550,11 @@
           <label id="31" model="25" text="Restarting..."><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
+      <popupHmiState id="50" textModel="3">
+        <components>
+          <label id="51" model="3"/>
+        </components>
+      </popupHmiState>
     </hmiStates>
   </pluginApp>
 </pluginApps>

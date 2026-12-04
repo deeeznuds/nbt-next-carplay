@@ -49,6 +49,7 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - BACK, OPTION, MEDIA, COM and tilt left / right belong to CarPlay, but the HMI still acts on them (BACK and tilt left go back in its history). The daemon stamps `cpd-rehold` with the time of the press; when the hold page loses the focus within 2 s of it, the plugin sends one focus event and keeps the picture on screen.
 - With the hold page open and no session, the picture stays hidden and appears when the session starts.
 - Parking view: the plugin listens to the car data property `sensors.PDCStatus` (1 = parking view on screen), hides CarPlay while it is on and brings it back afterwards.
+- State priority: the HMI refuses a state request whose activity has a lower priority than the page on screen ("Priority of the request state to low" in `HmiMain3D`). The parking and camera page has priority 101, or 104 when `REARVIEW_REGULATION` is coded; a plugin page has 0, so it cannot replace the parking page and the HMI cannot return to it by itself either. An RHMI popup event sets the priority of the whole plugin activity to 102 and it stays. The plugin therefore fires popup event 190 (empty popup page 50) once per session start and closes it at once. Not yet confirmed on the car.
 - The plugin starts `cpd` itself about 12 s after the HMI loads it, earlier than `customer.sh`.
 - Safety: three HMI runs in a row shorter than 45 s switch the plugin off (`boots` file).
 
