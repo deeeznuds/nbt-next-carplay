@@ -1058,7 +1058,7 @@ static void hw_evidence(void){
     if(system("(tail -25 /var/carplay_dec.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
 }
 static void *hw_ctl_thread(void *){
-    int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, value_at = 0, nudged = 0;
+    int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, nudged = 0;
     while(!g_quit){
         const long t = ms_now();
         const int l = g_hw_live, open_gate = t >= g_hw_show_s * 1000L;
@@ -1067,11 +1067,7 @@ static void *hw_ctl_thread(void *){
         if(!l) live_file = 0;
         const int want = g_grab && l && open_gate;
         if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
-            if(want && g_hw_value >= 0) value_at = t + 700;
             printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
-        if(value_at && t >= value_at){ value_at = 0;
-            char c[160]; snprintf(c, sizeof c, WALCTL " %lu value %d >/dev/null 2>&1 &", WIN_ID, g_hw_value);
-            if(system(c) != 0){} }
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
         if(l && !asked){ asked = 1; send_key(12); }
         if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
@@ -1107,6 +1103,8 @@ static void *hw_thread(void *){
     else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
     printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
     hw_text(HW_DIR "/decoder.stale", "0\n");
+    if(g_hw_value >= 0){ char v[16]; snprintf(v, sizeof v, "%d\n", g_hw_value); hw_text(HW_DIR "/decoder.value", v); }
+    else unlink(HW_DIR "/decoder.value");
     int nudge = 0;
     if(hw_pid_alive()){ nudge = access(HW_DIR "/nostale", F_OK) != 0;
         printf("hw: decoder already running, using it%s\n", nudge ? " (it hides a still picture, key frames keep it up)" : ""); fflush(stdout); }
@@ -1117,7 +1115,6 @@ static void *hw_thread(void *){
         printf("hw: " HW_BIN " is missing\n"); fflush(stdout);
         g_vready = -1; return 0;
     } else {
-        if(access("/var/carplay_dummy2", F_OK) != 0) ftouch(HW_DIR "/dummy2.off");
         { struct stat st; if(stat("/var/carplay_dec.log", &st) == 0 && st.st_size > 512 * 1024){ if(truncate("/var/carplay_dec.log", 0) != 0){} } }
         wait_window_free();
         ftouch(HW_DIR "/started");
