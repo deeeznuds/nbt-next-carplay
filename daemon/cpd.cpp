@@ -468,7 +468,7 @@ static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
 static int g_hw_value = 18;
 static char g_hw_bin[96] = HW_BIN;
-static int g_hw_fps = 30;
+static int g_hw_fps = 60;
 #define HW_FAIL "/var/carplay_hwfail"
 static volatile int g_hw_fd = -1, g_hw_live = 0;
 static volatile long g_hw_video_ms = 0;
