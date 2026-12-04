@@ -3,6 +3,7 @@
 ## Known problems
 
 - **NO VIDEO and reboot on some starts.** The plugin starts `cpd` about 12 s after the HMI loads, sometimes while Early Video still owns window 1024. The daemon takes the window over; when Early Video shuts down 10 to 30 s later, the driver dies. Fix: the daemon must wait until window 1024 is free (`WalControl info` lists the windows) before creating it. Needs the output of `WalControl info` from the car first.
+- **CarPlay does not come back by itself after the parking sensors or the camera**, only after MENU (see "State priority" in `ARCHITECTURE.md`). The forced return in the plugin is written and passes the host tests, including the HMI calls against the real `HmiMain3D` code; not confirmed on the car yet. The log shows `force: hold page state`, `force: parking page state` and `force: hold page requested from the parking page, result 1` when it works, `force: off, HMI check N` when the head unit's `HmiMain3D` or the thread does not match.
 - **Volume cannot be turned down to 0** with the browser audio source.
 - **CarPlay appears late after the head unit wakes.**
 
