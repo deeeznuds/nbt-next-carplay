@@ -29,6 +29,7 @@ extern "C" {
 #define USB_DESC_ENDPOINT 5
 #endif
 #include "amix.h"
+#include "ares.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -425,7 +426,17 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     if(g_asrc){
         int loud = 0; for(int i = 0; i < inFrames * ch && !loud; i += 16) if(in[i] > 8 || in[i] < -8) loud = 1;
         if(loud) g_alast = now_us(); }
-    int outFrames = (int)((long long)inFrames * g_arate / rate);
+    static ARes rs[2]; static short *obuf[2]; static int ocap[2];
+    ARes *r = &rs[alt];
+    if(r->in_rate != rate || r->out_rate != g_arate || r->ch != ch){
+        if(ares_init(r, rate, g_arate, ch) != 0) return; }
+    const int maxOut = ares_max_out(r, inFrames);
+    if(maxOut > ocap[alt]){
+        short *nb = (short *)realloc(obuf[alt], (size_t)maxOut * 4);
+        if(!nb) return;
+        obuf[alt] = nb; ocap[alt] = maxOut; }
+    const int outFrames = ares_run(r, in, inFrames, obuf[alt]);
+    const unsigned char *src = (const unsigned char *)obuf[alt];
     unsigned char *ring = alt ? g_ar2 : g_ar;
     const unsigned mask = (alt ? ARING2 : ARING) - 1;
     pthread_mutex_lock(&g_am);
@@ -433,22 +444,7 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     unsigned freeb = mask + 1 - (*wp - (alt ? g_ard2 : g_ard));
     if((unsigned)outFrames*4 > freeb){ g_adrop++; pthread_mutex_unlock(&g_am); return; }
     if(alt) g_alt_last = now_us();
-    for(int o=0;o<outFrames;o++){
-        long long pos = (long long)o * rate * 256 / g_arate;
-        int i0 = (int)(pos >> 8), fr = (int)(pos & 255);
-        int i1 = i0+1 < inFrames ? i0+1 : i0;
-        short L,R;
-        if(ch == 2){
-            L = (short)((in[i0*2]  *(256-fr) + in[i1*2]  *fr) >> 8);
-            R = (short)((in[i0*2+1]*(256-fr) + in[i1*2+1]*fr) >> 8);
-        } else {
-            L = R = (short)((in[i0]*(256-fr) + in[i1]*fr) >> 8);
-        }
-        unsigned w = *wp & mask;
-        ring[w] = L & 255; ring[(w+1)&mask] = (L>>8)&255;
-        ring[(w+2)&mask] = R & 255; ring[(w+3)&mask] = (R>>8)&255;
-        *wp += 4;
-    }
+    for(int b = 0; b < outFrames * 4; b++){ ring[*wp & mask] = src[b]; *wp += 1; }
     pthread_mutex_unlock(&g_am);
 }
 
@@ -471,6 +467,7 @@ static int g_hw_value_day = 15, g_hw_value_night = 18;
 #define F_NIGHT "/dev/shmem/cpd-night"
 #define F_HMIKEY "/dev/shmem/cpd-hmikey"
 static volatile int g_night = 0;
+static int g_msound = -1;
 static char g_hw_bin[96] = HW_BIN;
 static int g_hw_fps = 60;
 #define HW_FAIL "/var/carplay_hwfail"
@@ -1471,6 +1468,9 @@ static void send_open(int W, int H, int FPS){
     send_int_file("/tmp/charge_mode", 0);
     send_file("/tmp/box_name", "AutoBox", 7);
     send_int_file("/tmp/screen_dpi", 160);
+    if(g_msound >= 0){ char j[40]; const int n = snprintf(j, sizeof j, "{\"mediaSound\":%d}", g_msound ? 1 : 0);
+        send_msg(0x19, j, n);
+        printf("dongle: sound quality %s asked, in force after the adapter starts again\n", g_msound ? "DVD" : "CD"); fflush(stdout); }
 }
 
 static void on_crash(int sig){
@@ -1508,6 +1508,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
           else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value_day = g_hw_value_night = atoi(eq+1);
+          else if(!strncmp(argv[i], "msound=", 7)) g_msound = atoi(eq+1);
           else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
           else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);

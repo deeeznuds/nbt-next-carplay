@@ -38,6 +38,8 @@ plugin_test() {
 daemon_test() {
     g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
     "$OUT/amix_test"
+    g++ -O2 -Wall -o "$OUT/ares_test" "$ROOT/daemon/test/ares_test.cpp"
+    "$OUT/ares_test"
 }
 
 case "$1" in
