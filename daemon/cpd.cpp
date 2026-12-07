@@ -279,7 +279,7 @@ static void *mic_thread(void *){
             if(h) a_close(&h);
             amic_free(&m); g_mic_want = 0; continue; }
         printf("mic: car microphones (%u Hz, %u channels) -> adapter (16000 Hz mono), gain %d\n", rate, ch, m.gain); fflush(stdout);
-        unsigned long buffers = 0; int reopens = 0; long long last = now_us();
+        unsigned long buffers = 0; int reopens = 0, lost = 0; long long last = now_us();
         g_mic_packets = 0;
         while(g_mic_want && !g_quit && h){
             if(now_us() - last > 1500000){
@@ -290,7 +290,7 @@ static void *mic_thread(void *){
                 if(a_open(&h, &p) != 0 || !h || a_start(h) != 0){
                     printf("mic: opening again failed\n"); fflush(stdout);
                     if(h) a_close(&h);
-                    h = NULL; break; }
+                    h = NULL; lost = 1; break; }
                 if(reopens <= 3){ printf("mic: nothing for 1.5 s, opened again (%d)\n", reopens); fflush(stdout); }
                 last = now_us();
                 continue;
@@ -305,7 +305,7 @@ static void *mic_thread(void *){
         if(h){ a_stop(h); a_close(&h); }
         printf("mic: stopped, %lu buffers taken, %lu packets sent, peak level %d of 32767\n", buffers, g_mic_packets, m.peak); fflush(stdout);
         amic_free(&m);
-        if(!h) g_mic_want = 0;
+        if(lost) g_mic_want = 0;
     }
     return 0;
 }
