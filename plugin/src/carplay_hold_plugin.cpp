@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <pthread.h>
@@ -31,7 +32,14 @@ public:
     virtual void run() = 0;
 };
 class IDispatcher; class Bundle; class IPluginApp;
-class Parcel { public: bool readBool(bool&) const; };
+class Parcel {
+public:
+    explicit Parcel(bool);
+    bool readBool(bool&) const;
+    void setDataPos(unsigned);
+private:
+    uint32_t storage_[5];
+};
 template<class R,class A1,class A2,class A3,class A4> struct Delegate {
     void* object;
     R (*stub)(void*,A1);
@@ -50,23 +58,42 @@ public:
     ~PluginApp();
     void post(Runnable*,unsigned);
     void triggerEvent(unsigned);
+    void triggerEvent(unsigned,const Parcel&);
     void updateModel(unsigned,const TextID&);
+    void updateModel(unsigned,bool);
+    void updateModel(unsigned,const BasicString<unsigned short>&);
     void addHandler(unsigned,unsigned,const ActionDelegate&);
+    void addHandler(unsigned,const ActionDelegate&);
+    void setProperty(unsigned,unsigned,const Parcel&);
 private:
     uint32_t opaque_[1024];
 };
 }
 namespace {
 const char* const kLive="/dev/shmem/cpd-live";
+const char* const kLoading="/dev/shmem/cpd-loading";
 const char* const kHold="/dev/shmem/cpd-hold";
 const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
 const char* const kShow="/dev/shmem/cpd-show";
+const char* const kNight="/dev/shmem/cpd-night";
+const char* const kHmiKey="/dev/shmem/cpd-hmikey";
+const char* const kAdapter="/dev/shmem/cpd-adapter";
+const char* const kCmd="/dev/shmem/cpd.cmd";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
-const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;
+const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
+const unsigned kRestartAskState=20, kRestartGoState=21;
+const unsigned kPairState=720, kResetAskState=730, kResetGoState=731;
+const unsigned kActDisconnect=700, kActDev=710, kActMic=740;
+const unsigned kMdlMic=745, kMdlName=750, kMdlActive=751, kMdlPin=752, kMdlDev=760;
+const unsigned kCmpFirst=800, kCmpCount=60;
+const unsigned kCmpName=800, kCmpActive=803, kCmpNone=804, kCmpDisconnect=805, kCmpSaved=807, kCmpDev=810, kCmpMicCar=833, kCmpPairName=840, kCmpPin=841;
+const int kDevs=8;
+const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
+const unsigned kEvPriority=190;
 const long long kKeptKeyMs=2000;
-enum { kTxtNoPhone=2, kTxtRunning=3 };
+enum { kTxtNoPhone=2, kTxtRunning=3, kTxtLoading=10 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
 long now_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long)t.tv_sec; }
 long long now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long long)t.tv_sec*1000+t.tv_nsec/1000000; }
@@ -79,6 +106,15 @@ void plog(const char* what,int a=0) {
     if(fd<0)return;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     char line[96]; int n=snprintf(line,sizeof(line),"%ld.%03ld %s %d\n",(long)t.tv_sec,t.tv_nsec/1000000,what,a);
+    if(n>0&&write(fd,line,(size_t)n)<0){}
+    close(fd);
+}
+void plogv(const char* what,int a=0) {
+    plog(what,a);
+    int fd=open("/var/carplay.log",O_WRONLY|O_APPEND);
+    if(fd<0)return;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
+    char line[112]; int n=snprintf(line,sizeof(line),"[%4ld.%02ld] plugin: %s %d\n",(long)t.tv_sec,t.tv_nsec/10000000,what,a);
     if(n>0&&write(fd,line,(size_t)n)<0){}
     close(fd);
 }
@@ -129,29 +165,256 @@ void launchCpd() {
     plog("cpd started from the plugin, pid",(int)pid);
 #endif
 }
+bool g_restartAsked=false;
+void restartNbt() {
+    sync();
+#ifdef __QNXNTO__
+    const char* const bin="/opt/car/bin/OnOffDSICommander";
+    if(access(bin,X_OK)!=0){plogv("restart: no OnOffDSICommander on this head unit");return;}
+    int nul=open("/dev/null",O_RDONLY);
+    int log=open("/var/carplay.log",O_WRONLY|O_CREAT|O_APPEND,0644);
+    if(nul<0||log<0){if(nul>=0)close(nul);if(log>=0)close(log);plog("restart: cannot open log");return;}
+    int fdmap[3]={nul,log,log};
+    struct inheritance inh;
+    memset(&inh,0,sizeof(inh));
+    inh.flags=SPAWN_SETGROUP|SPAWN_SETSIGDEF|SPAWN_SETSIGMASK|SPAWN_NOZOMBIE;
+    inh.pgroup=SPAWN_NEWPGROUP;
+    sigfillset(&inh.sigdefault);
+    sigemptyset(&inh.sigmask);
+    char* argv[]={(char*)bin,(char*)"appreset",0};
+    pid_t pid=spawn(bin,3,fdmap,&inh,argv,environ);
+    close(nul);close(log);
+    plogv("restart: OnOffDSICommander appreset started, pid",(int)pid);
+#else
+    touch("/dev/shmem/cpd-restart");
+#endif
+}
+bool restartAskFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(focused){g_restartAsked=true;plog("restart: question page");}
+    return true;
+}
+bool restartGoFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(!focused)return true;
+    if(!g_restartAsked){plogv("restart: ignored, the question page was not opened first");return true;}
+    g_restartAsked=false;
+    plogv("restart: confirmed");
+    restartNbt();
+    return true;
+}
 void* bootOkThread(void*) { launchCpd(); sleep(45); writeBoots(0); plog("start survived 45 s, counter cleared"); return 0; }
 bool noAuto() { char p[160]; snprintf(p,sizeof(p),"%s/noauto",kDir); return access(p,F_OK)==0; }
 bool disabled() { char p[160]; snprintf(p,sizeof(p),"%s/off",kDir); return access(p,F_OK)==0; }
 
-bool g_pdcOn=false, g_pdcFromCarPlay=false;
-long long g_pageLeftMs=-100000;
+void adCmd(const char* word) {
+    const char* const tmp="/dev/shmem/cpd.cmd.new";
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return;
+    const bool ok=write(fd,word,strlen(word))==(ssize_t)strlen(word);
+    close(fd);
+    if(ok)rename(tmp,kCmd); else unlink(tmp);
+}
+size_t utf16(const char* s,unsigned short* out,size_t cap) {
+    const unsigned char* p=(const unsigned char*)s;
+    size_t n=0;
+    while(*p&&n<cap-1){
+        unsigned c=*p++;
+        int more=c<0x80?0:(c&0xe0)==0xc0?1:(c&0xf0)==0xe0?2:(c&0xf8)==0xf0?3:-1;
+        if(more<0)continue;
+        if(more)c&=0x3fu>>more;
+        bool good=true;
+        while(more-->0){
+            if((*p&0xc0)!=0x80){good=false;break;}
+            c=(c<<6)|(*p++&0x3f);
+        }
+        if(!good||c<0x20||c>=0x10000||(c>=0xd800&&c<0xe000))continue;
+        out[n++]=(unsigned short)c;
+    }
+    out[n]=0;
+    return n;
+}
+char* adField(char*& p) {
+    char* f=p;
+    char* bar=strchr(p,'|');
+    if(bar){*bar=0;p=bar+1;} else p+=strlen(p);
+    return f;
+}
+void adJoin(char* out,size_t cap,const char* a,const char* b,const char* c) {
+    const char* part[3]={a,b,c};
+    size_t k=0;
+    out[0]=0;
+    for(int i=0;i<3;i++){
+        if(!part[i]||!part[i][0]||k>=cap-1)continue;
+        k+=(size_t)snprintf(out+k,cap-k,"%s%s",k?" / ":"",part[i]);
+    }
+}
+const char* adKind(const char* type) {
+    char low[24]; size_t i=0;
+    for(;type[i]&&i<sizeof(low)-1;++i)low[i]=(type[i]>='A'&&type[i]<='Z')?(char)(type[i]+32):type[i];
+    low[i]=0;
+    if(strstr(low,"carplay"))return "CarPlay";
+    if(strstr(low,"android"))return "Android Auto";
+    return type;
+}
+struct AdView {
+    char name[40], active[96], pin[24];
+    char mac[kDevs][18], dev[kDevs][112];
+    int mic, ndev;
+};
+void adRead(AdView& v) {
+    memset(&v,0,sizeof(v));
+    char b[1100];
+    int fd=open(kAdapter,O_RDONLY);
+    if(fd<0)return;
+    const ssize_t n=read(fd,b,sizeof(b)-1);
+    close(fd);
+    if(n<=0)return;
+    b[n]=0;
+    char amodel[24]="",aos[24]="",amac[18]="";
+    char type[kDevs][16];
+    for(char* l=b;l&&*l;){
+        char* e=strchr(l,'\n');
+        if(e)*e=0;
+        if(!strncmp(l,"name=",5))snprintf(v.name,sizeof(v.name),"%s",l+5);
+        else if(!strncmp(l,"mic=",4))v.mic=!strcmp(l+4,"box")?1:!strcmp(l+4,"phone")?2:!strcmp(l+4,"car")?3:0;
+        else if(!strncmp(l,"pin=",4)&&l[4])snprintf(v.pin,sizeof(v.pin),"PIN: %s",l+4);
+        else if(!strncmp(l,"active=",7)){
+            char* p=l+7;
+            snprintf(amodel,sizeof(amodel),"%s",adField(p));
+            snprintf(aos,sizeof(aos),"%s",adField(p));
+            snprintf(amac,sizeof(amac),"%s",adField(p));
+        }else if(!strncmp(l,"dev=",4)&&v.ndev<kDevs){
+            char* p=l+4;
+            const int i=v.ndev++;
+            snprintf(v.mac[i],sizeof(v.mac[i]),"%s",adField(p));
+            const char* name=adField(p);
+            snprintf(type[i],sizeof(type[i]),"%s",adField(p));
+            adJoin(v.dev[i],sizeof(v.dev[i]),name,v.mac[i],adKind(type[i]));
+        }
+        l=e?e+1:0;
+    }
+    if(!amac[0])return;
+    bool android=false;
+    for(int i=0;i<v.ndev;i++)if(!strcasecmp(v.mac[i],amac)&&!strcmp(adKind(type[i]),"Android Auto"))android=true;
+    char os[40];
+    if(aos[0]>='0'&&aos[0]<='9')snprintf(os,sizeof(os),"%s %s",android?"Android":"iOS",aos); else snprintf(os,sizeof(os),"%s",aos);
+    adJoin(v.active,sizeof(v.active),amodel,os,amac);
+}
+class AdPage {
+public:
+    bmw::PluginApp* app;
+    AdView shown;
+    int vis[kCmpCount];
+    int micShown, micWant, micWait;
+    AdPage():app(0) { reset(); }
+    void reset() {
+        memset(&shown,0xff,sizeof(shown));
+        shown.ndev=0;
+        for(unsigned i=0;i<kCmpCount;i++)vis[i]=-1;
+        micShown=-1;micWant=0;micWait=0;
+    }
+    void show(unsigned comp,bool on) {
+        int& was=vis[comp-kCmpFirst];
+        if(was==(on?1:0))return;
+        was=on?1:0;
+        static bmw::Parcel* value[2]={0,0};
+        bmw::Parcel*& v=value[on?1:0];
+        if(!v)v=new bmw::Parcel(on);
+        v->setDataPos(0);app->setProperty(comp,kPropVisible,*v);
+    }
+    void text(unsigned model,const char* s,char* was,size_t cap) {
+        if(!memcmp(s,was,strlen(s)+1))return;
+        snprintf(was,cap,"%s",s);
+        if(!s[0])return;
+        unsigned short w[128];
+        utf16(s,w,sizeof(w)/sizeof(w[0]));
+        bmw::BasicString<unsigned short> value(w);
+        app->updateModel(model,value);
+    }
+    void micAsked(int mode) { micWant=mode;micWait=6;micShown=-1;refresh(); }
+    void refresh() {
+        if(!app)return;
+        AdView v;
+        adRead(v);
+        text(kMdlName,v.name,shown.name,sizeof(shown.name));
+        show(kCmpName,v.name[0]!=0);
+        show(kCmpPairName,v.name[0]!=0);
+        text(kMdlActive,v.active,shown.active,sizeof(shown.active));
+        show(kCmpActive,v.active[0]!=0);
+        show(kCmpNone,v.active[0]==0);
+        show(kCmpDisconnect,v.active[0]!=0);
+        show(kCmpSaved,v.ndev>0);
+        for(int i=0;i<kDevs;i++){
+            if(i<v.ndev)text(kMdlDev+i,v.dev[i],shown.dev[i],sizeof(shown.dev[i]));
+            show(kCmpDev+i,i<v.ndev);
+            memcpy(shown.mac[i],v.mac[i],sizeof(shown.mac[i]));
+        }
+        shown.ndev=v.ndev;
+        text(kMdlPin,v.pin,shown.pin,sizeof(shown.pin));
+        show(kCmpPin,v.pin[0]!=0);
+        int mic=v.mic;
+        if(micWait>0){
+            if(v.mic==micWant)micWait=0; else{--micWait;mic=micWant;}
+        }
+        if(mic!=micShown){
+            micShown=mic;
+            for(int i=0;i<3;i++)app->updateModel(kMdlMic+i,mic==i+1);
+        }
+        char p[160]; snprintf(p,sizeof(p),"%s/miccar",kDir);
+        show(kCmpMicCar,access(p,F_OK)==0);
+    }
+};
+AdPage g_ad;
+bool g_pairArmed=false, g_resetAsked=false;
+bool adDisconnect(void*,const bmw::Parcel&) {
+    plogv("adapter: disconnect asked");
+    adCmd("disconnect");
+    return true;
+}
+bool adConnect(void* slot,const bmw::Parcel&) {
+    const int i=(int)(intptr_t)slot;
+    if(i<0||i>=g_ad.shown.ndev)return true;
+    char w[40]; snprintf(w,sizeof(w),"connect=%s",g_ad.shown.mac[i]);
+    plogv("adapter: saved phone asked, row",i);
+    adCmd(w);
+    return true;
+}
+bool adMic(void* slot,const bmw::Parcel&) {
+    static const char* const word[3]={"mic=box","mic=phone","mic=car"};
+    const int mode=(int)(intptr_t)slot;
+    if(mode<1||mode>3)return true;
+    plogv("adapter: microphone asked",mode);
+    adCmd(word[mode-1]);
+    g_ad.micAsked(mode);
+    return true;
+}
+bool resetAskFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(focused){g_resetAsked=true;plog("adapter reset: question page");}
+    return true;
+}
+bool resetGoFocus(void*,const bmw::Parcel& p) {
+    bool focused=false;p.readBool(focused);
+    if(!focused)return true;
+    if(!g_resetAsked){plogv("adapter reset: ignored, the question page was not opened first");return true;}
+    g_resetAsked=false;
+    plogv("adapter reset: confirmed");
+    adCmd("factory");
+    return true;
+}
+bool g_pdcOn=false, g_back=false, g_leftByHmi=false;
 class Entry;
 class Watcher : public bmw::Runnable {
 public:
-    Entry* e; bool prev, want; int tries; long long lastTryMs;
-    Watcher():e(0),prev(false),want(false),tries(0),lastTryMs(0) {}
+    Entry* e; bool prev, later; int backTries;
+    Watcher():e(0),prev(false),later(false),backTries(0) {}
     void run();
 };
 class Checker : public bmw::Runnable {
 public:
-    Entry* e; bool pending, again;
-    Checker():e(0),pending(false),again(false) {}
-    void run();
-};
-class Verifier : public bmw::Runnable {
-public:
-    Entry* e; bool pending; long long armedMs;
-    Verifier():e(0),pending(false),armedMs(0) {}
+    Entry* e; bool pending, again, late;
+    Checker():e(0),pending(false),again(false),late(false) {}
     void run();
 };
 class Entry : public bmw::Runnable {
@@ -159,43 +422,73 @@ public:
     enum HoldResult { kSent, kLater, kRefused };
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
-    unsigned shownText, holds, ignoredHolds, evIdx, evUses, evIgnoredSeen;
-    long window; long long lastSideHoldMs, lastHoldMs, holdGainedMs;
+    bool pairFocused, pairVisible, pairing;
+    unsigned shownText, holds, evIdx, evUses;
+    int buttonShown;
+    bool answered, prioritySet, popupCloseAgain;
+    long window; long long lastSideHoldMs, lastHoldMs;
     Checker checker;
-    Verifier verifier;
     Watcher watcher;
     Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
-            shownText(0),holds(0),ignoredHolds(0),evIdx(0),evUses(0),evIgnoredSeen(0),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000),holdGainedMs(-100000) {
-        checker.e=this; verifier.e=this; watcher.e=this;
+            pairFocused(false),pairVisible(false),pairing(false),
+            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),prioritySet(false),popupCloseAgain(false),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
+        checker.e=this; watcher.e=this;
+    }
+    void showButton(bool on) {
+        if(!app||buttonShown==(on?1:0))return;
+        buttonShown=on?1:0;
+        static bmw::Parcel* value[2]={0,0};
+        bmw::Parcel*& v=value[on?1:0];
+        if(!v)v=new bmw::Parcel(on);
+        v->setDataPos(0);app->setProperty(kOpenButton,kPropVisible,*v);
+        v->setDataPos(0);app->setProperty(kSeparator,kPropVisible,*v);
+        plog("open button visible",on?1:0);
+    }
+    HoldResult back(const char* why) {
+        if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
+        if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
+        plog(why);
+        return hold("back: hold",false);
+    }
+    void closePopup() {
+        static bmw::Parcel* off=0;
+        if(!off)off=new bmw::Parcel(false);
+        off->setDataPos(0);app->triggerEvent(kEvPriority,*off);
+    }
+    void raisePriority() {
+        if(prioritySet||!app)return;
+        prioritySet=true;popupCloseAgain=true;
+        app->triggerEvent(kEvPriority);
+        closePopup();
+        plogv("priority: popup event sent and closed");
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
-    void verify() { if(!verifier.pending&&!stopping&&app){verifier.pending=true;verifier.armedMs=lastHoldMs;app->post(&verifier,5000);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
     unsigned holdDelay() const { const long long d=1000-(now_ms()-lastHoldMs); return d<50?50u:(unsigned)d+20u; }
     HoldResult hold(const char* why,bool counted=true) {
-        if(g_pdcOn){plog("hold skipped: parking view is on");g_pdcFromCarPlay=true;return kRefused;}
+        if(g_pdcOn){plog("hold skipped: parking view is on");g_back=true;return kRefused;}
         const long long tm=now_ms();
-        if(tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
-        lastHoldMs=tm;
+        if(!answered&&tm-lastHoldMs<1000){plog("hold postponed (one was just sent)");return kLater;}
+        lastHoldMs=tm;answered=false;
         const long t=now_s();
         if(t-window>=60){window=t;holds=0;}
         if(counted&&++holds>10){hide("hold refused by loop guard (10/min)");return kRefused;}
-        if(ignoredHolds!=evIgnoredSeen){evIgnoredSeen=ignoredHolds;evUses=kEvPoolUses;}
         if(evUses>=kEvPoolUses){evIdx=(evIdx+1)%kEvPoolCount;evUses=0;}
         ++evUses;
         const unsigned ev=kEvPoolFirst+evIdx;
         plog(why,(int)holds);
         plog("  focus event",(int)ev);
         app->triggerEvent(ev);
-        verify();
         return kSent;
     }
     void run() {
         if(stopping||!app){polling=false;return;}
-        if(!entryFocused&&!holdFocused){polling=false;return;}
+        if(!entryFocused&&!holdFocused&&!pairFocused){polling=false;return;}
+        if(entryFocused||pairFocused)g_ad.refresh();
         running=live();
-        const unsigned text=running?kTxtRunning:kTxtNoPhone;
+        const unsigned text=running?kTxtRunning:access(kLoading,F_OK)==0?kTxtLoading:kTxtNoPhone;
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
+        showButton(running);
         if(holdFocused){
             const bool shown=access(kHold,F_OK)==0;
             if(running&&!g_pdcOn&&!shown){touch(kHold);plog("hold page: session is on, CarPlay shown");}
@@ -209,7 +502,10 @@ public:
         bool focused=false;p.readBool(focused);
         e->entryFocused=focused;
         plog("entry focus",focused);
-        if(focused&&!e->stopping){unlink(kLeave);e->running=live();e->startPolling(50);}
+        if(focused){g_restartAsked=false;g_resetAsked=false;g_pairArmed=true;e->pairStop("adapter: pairing stopped, entry page opened");}
+        if(focused&&!e->stopping){
+            unlink(kLeave);e->running=live();e->showButton(e->running);e->startPolling(50);
+        }
         return true;
     }
     static bool holdFocus(void* self,const bmw::Parcel& p) {
@@ -218,10 +514,37 @@ public:
         e->holdFocused=focused;
         plog("hold focus",focused);
         if(focused){
-            unlink(kLeave);e->checker.again=false;e->ignoredHolds=0;e->holdGainedMs=now_ms();
-            if(g_pdcOn)g_pdcFromCarPlay=true; else if(live())touch(kHold);
+            unlink(kLeave);e->checker.again=false;g_leftByHmi=false;e->answered=true;e->watcher.backTries=0;
+            if(g_pdcOn)g_back=true; else{if(g_back)plogv("hold page has the focus, back done");g_back=false;if(live())touch(kHold);}
             e->startPolling(500);
-        }else e->check(150);
+        }else{e->checker.late=false;e->check(0);}
+        return true;
+    }
+    void pairStop(const char* why) {
+        if(!pairing)return;
+        pairing=false;
+        plogv(why);
+        adCmd("pairstop");
+    }
+    static bool pairFocus(void* self,const bmw::Parcel& p) {
+        Entry* e=static_cast<Entry*>(self);
+        bool focused=false;p.readBool(focused);
+        e->pairFocused=focused;
+        plog("pairing page focus",focused);
+        if(!focused){if(!e->pairVisible)e->pairStop("adapter: pairing stopped, page left");return true;}
+        if(e->stopping)return true;
+        if(!e->pairing){
+            if(!g_pairArmed)plogv("pairing page without the entry page first: nothing sent");
+            else{g_pairArmed=false;e->pairing=true;plogv("adapter: pairing started");adCmd("pair");}
+        }
+        e->startPolling(50);
+        return true;
+    }
+    static bool pairVisibility(void* self,const bmw::Parcel& p) {
+        Entry* e=static_cast<Entry*>(self);
+        bool visible=false;p.readBool(visible);
+        e->pairVisible=visible;
+        if(!visible&&!e->pairFocused)e->pairStop("adapter: pairing stopped, page hidden");
         return true;
     }
     static bool holdVisibility(void* self,const bmw::Parcel& p) {
@@ -236,8 +559,8 @@ void Checker::run() {
     if(!e||e->stopping||!e->app)return;
     if(e->holdFocused){again=false;return;}
     e->running=live();
-    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_pdcFromCarPlay=false;e->hide("check: leave key");return;}
-    if(g_pdcOn){again=false;g_pdcFromCarPlay=true;e->hide("check: parking view");return;}
+    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_back=false;g_leftByHmi=false;e->hide("check: leave key");return;}
+    if(g_pdcOn){again=false;g_back=true;e->hide("check: parking view");return;}
     const bool kept=again||keptKey();
     again=false;
     if(e->running&&kept){
@@ -250,65 +573,78 @@ void Checker::run() {
         else plog("check: side panel/popup, waiting");
         return;
     }
-    g_pageLeftMs=now_ms();
+    if(!late){late=true;e->check(150);return;}
+    g_leftByHmi=true;
+    plogv("hold page left without MENU");
     e->hide("check: page left");
-}
-void Verifier::run() {
-    pending=false;
-    if(!e||e->stopping||!e->app)return;
-    if(e->lastHoldMs>armedMs){
-        pending=true;armedMs=e->lastHoldMs;
-        const long long d=5000-(now_ms()-armedMs);
-        e->app->post(this,d<50?50u:(unsigned)d);
-        return;
-    }
-    if(e->holdFocused||e->holdGainedMs>=armedMs)return;
-    ++e->ignoredHolds;
-    e->hide("verify: no hold state focused -> hide");
 }
 void Watcher::run() {
     if(!e||e->stopping||!e->app)return;
     const bool cur=live();
-    if(cur&&!prev){want=true;tries=0;lastTryMs=0;plog("auto: CarPlay session started");}
-    if(g_pdcOn&&access(kShow,F_OK)==0){unlink(kShow);g_pdcFromCarPlay=true;plog("auto: camera gone, waiting for the parking view to end");}
-    if(unlink(kShow)==0&&cur&&!e->holdFocused){want=true;tries=0;lastTryMs=0;unlink(kLeave);plog("auto: back after the camera");}
-    if(!cur)want=false;
-    prev=cur;
-    if(want&&e->holdFocused)want=false;
-    if(want&&access(kLeave,F_OK)==0){want=false;plog("auto: dropped, a leaving key was pressed");}
-    if(want&&!g_pdcOn){
-        const long long tm=now_ms();
-        if(tries==0||tm-lastTryMs>=7000){
-            if(tries>=2){want=false;plog("auto: the HMI did not take the focus event twice, giving up");}
-            else if(e->hold("auto: hold")!=Entry::kLater){++tries;lastTryMs=tm;}
-        }
+    if(cur!=prev||e->buttonShown<0)e->showButton(cur);
+    if(e->popupCloseAgain){e->popupCloseAgain=false;e->closePopup();}
+    if(cur&&!g_pdcOn)e->raisePriority();
+    if(cur&&!prev){
+        plogv("auto: CarPlay session started");
+        if(g_pdcOn)g_back=true;
+        else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater)later=true;
     }
+    if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;}
+    prev=cur;
+    if(unlink(kShow)==0&&cur){
+        plogv("camera window closed, parking view on",g_pdcOn?1:0);
+        if(!e->holdFocused){if(g_leftByHmi)g_back=true;if(e->back("camera gone")!=Entry::kRefused)backTries=1;}
+    }
+    if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
+    if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
+        ++backTries;
+        if(backTries==3){touch(kHmiKey);plogv("back: not taken, MENU asked from the daemon");}
+        if(backTries<=40||backTries%4==0)e->back("back: again");
+        if(backTries==41)plogv("back: the HMI has not taken 20 requests, asking every 2 s now");
+    }
+    if(!g_back)backTries=0;
     e->app->post(this,500);
 }
 Entry entry;
-bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
+void cdsText(const bmw::BasicString<unsigned short>& v,char* text,size_t size) {
     const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);
-    char text[64]; size_t n=0;
-    while(p&&p[n]&&n<sizeof(text)-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
+    size_t n=0;
+    while(p&&p[n]&&n<size-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
     text[n]=0;
+}
+bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v) {
+    char text[64]; cdsText(v,text,sizeof(text));
+    const char* const key="\"headlights\":";
+    const char* d=strstr(text,key);
+    if(!d)return true;
+    const int on=atoi(d+strlen(key))!=0?1:0;
+    static int last=-1;
+    if(on==last)return true;
+    last=on;
+    plogv("headlights",on);
+    if(on)touch(kNight); else unlink(kNight);
+    return true;
+}
+bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
+    char text[64]; cdsText(v,text,sizeof(text));
     const char* d=text; while(*d&&(*d<'0'||*d>'9'))++d;
     const int st=*d?atoi(d):-1;
     static int last=-100;
     if(st==last)return true;
     last=st;
-    plog("PDCStatus",st);
+    plogv("PDCStatus",st);
     if(st==1){
         g_pdcOn=true;
-        g_pdcFromCarPlay=access(kHold,F_OK)==0||entry.holdFocused||now_ms()-g_pageLeftMs<3000;
-        plog("parking view on, CarPlay was on screen",g_pdcFromCarPlay?1:0);
+        if(access(kHold,F_OK)==0||entry.holdFocused||g_leftByHmi)g_back=true;
+        plogv("parking view on, back wanted",g_back?1:0);
         if(access(kHold,F_OK)==0)entry.hide("parking view on -> hide");
     }else if(g_pdcOn){
         g_pdcOn=false;
-        if(g_pdcFromCarPlay&&live()&&access(kLeave,F_OK)!=0){
-            if(entry.holdFocused){touch(kHold);plog("parking view off: CarPlay shown again");}
-            else{entry.watcher.want=true;entry.watcher.tries=0;entry.watcher.lastTryMs=0;plog("parking view off: back to CarPlay");}
+        plogv("parking view off, back wanted",g_back?1:0);
+        if(g_back&&live()){
+            if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
+            else{plogv("back: asking the HMI");if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;}
         }
-        g_pdcFromCarPlay=false;
     }
     return true;
 }
@@ -327,6 +663,10 @@ public:
         bmw::CdsDelegate d={app,&onPdc};
         fn(app,name,0,d);
         plog("parking sensors: CDS handler for sensors.PDCStatus registered");
+        bmw::BasicString<char> lights("controls.headlights");
+        bmw::CdsDelegate dl={app,&onHeadlights};
+        fn(app,lights,0,dl);
+        plog("lights: CDS handler for controls.headlights registered");
     }
 };
 CdsSubscribe g_cds;
@@ -341,17 +681,41 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     plog("create, start count",boots+1);
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
     entry.app=app;entry.stopping=false;entry.polling=false;
-    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.verifier.e=&entry;entry.verifier.pending=false;
+    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.buttonShown=-1;entry.prioritySet=false;entry.popupCloseAgain=false;
     entry.entryFocused=entry.holdFocused=entry.holdVisible=false;
+    entry.pairFocused=entry.pairVisible=entry.pairing=false;
+    g_ad.app=app;g_ad.reset();g_pairArmed=false;g_resetAsked=false;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
     bmw::ActionDelegate onHold={&entry,&Entry::holdFocus};
     bmw::ActionDelegate onHoldVisible={&entry,&Entry::holdVisibility};
     app->addHandler(kEntryState,kFocus,onEntry);
     app->addHandler(kHoldState,kFocus,onHold);
     app->addHandler(kHoldState,kVisible,onHoldVisible);
+    bmw::ActionDelegate onRestartAsk={&entry,&restartAskFocus};
+    bmw::ActionDelegate onRestartGo={&entry,&restartGoFocus};
+    app->addHandler(kRestartAskState,kFocus,onRestartAsk);
+    app->addHandler(kRestartGoState,kFocus,onRestartGo);
+    bmw::ActionDelegate onPair={&entry,&Entry::pairFocus};
+    bmw::ActionDelegate onPairVisible={&entry,&Entry::pairVisibility};
+    bmw::ActionDelegate onResetAsk={&entry,&resetAskFocus};
+    bmw::ActionDelegate onResetGo={&entry,&resetGoFocus};
+    app->addHandler(kPairState,kFocus,onPair);
+    app->addHandler(kPairState,kVisible,onPairVisible);
+    app->addHandler(kResetAskState,kFocus,onResetAsk);
+    app->addHandler(kResetGoState,kFocus,onResetGo);
+    bmw::ActionDelegate onDisconnect={0,&adDisconnect};
+    app->addHandler(kActDisconnect,onDisconnect);
+    for(int i=0;i<kDevs;i++){
+        bmw::ActionDelegate onDev={(void*)(intptr_t)i,&adConnect};
+        app->addHandler(kActDev+i,onDev);
+    }
+    for(int i=0;i<3;i++){
+        bmw::ActionDelegate onMic={(void*)(intptr_t)(i+1),&adMic};
+        app->addHandler(kActMic+i,onMic);
+    }
     created=true;
-    g_pdcOn=false;g_pdcFromCarPlay=false;
-    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.want=false;
+    g_pdcOn=false;g_back=false;g_leftByHmi=false;
+    entry.watcher.e=&entry;entry.watcher.prev=false;entry.watcher.later=false;entry.watcher.backTries=0;entry.answered=true;entry.checker.late=false;
     if(noAuto())plog("auto mode off ('noauto' file)");
     else{
         typedef bool (*StartFn)(bmw::PluginApp*);
@@ -379,7 +743,8 @@ void destroy(bmw::IPluginApp* p) {
     if(!created)return;
     entry.stopping=true;
     unlink(kHold);
-    entry.checker.e=0;entry.verifier.e=0;entry.watcher.e=0;g_cds.app=0;
+    entry.pairStop("adapter: pairing stopped, plugin stops");
+    entry.checker.e=0;entry.watcher.e=0;g_cds.app=0;g_ad.app=0;
     delete reinterpret_cast<bmw::PluginApp*>(p);
     entry.app=0;
     created=false;

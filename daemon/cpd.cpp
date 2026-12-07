@@ -29,6 +29,9 @@ extern "C" {
 #define USB_DESC_ENDPOINT 5
 #endif
 #include "amix.h"
+#include "ares.h"
+#include "amic.h"
+#include "adapter.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -187,6 +190,7 @@ static volatile int g_ar_built = 0;
 static volatile long long g_ar_want = 0;
 static int g_grab = 0;
 static int aroute(int build);
+static void hmi_menu(void);
 static unsigned char g_ar[ARING];
 static unsigned g_aw = 0, g_ard = 0;
 static pthread_mutex_t g_am;
@@ -239,6 +243,73 @@ typedef int (*a2i_write_t)(void *, void *, unsigned, unsigned);
 typedef int (*a2i_close_t)(void **);
 typedef int (*a2i_info_t)(const char *, void *);
 
+static int g_mic_mode = 0, g_mic_gain = 4;
+static volatile int g_mic_want = 0;
+static unsigned long g_mic_packets = 0;
+static void mic_packet(const short *samples, int count, void *){
+    unsigned char b[12 + AMIC_PACKET * 2];
+    const unsigned decodeType = 5, audioType = 3; const float volume = 0.0f;
+    memcpy(b, &decodeType, 4); memcpy(b + 4, &volume, 4); memcpy(b + 8, &audioType, 4);
+    memcpy(b + 12, samples, (size_t)count * 2);
+    send_msg(7, b, 12 + count * 2);
+    g_mic_packets++;
+}
+static void *mic_thread(void *){
+    void *lib = dlopen("liba2i_client.so", RTLD_NOW | RTLD_GLOBAL);
+    a2i_open_t   a_open  = lib ? (a2i_open_t)  dlsym(lib, "A2I_Client_Open") : 0;
+    a2i_h_t      a_start = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_Start") : 0;
+    a2i_h_t      a_stop  = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_Stop") : 0;
+    a2i_h_t      a_note  = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_GetNotification") : 0;
+    a2i_getbuf_t a_get   = lib ? (a2i_getbuf_t)dlsym(lib, "A2I_Client_GetBuffer") : 0;
+    a2i_close_t  a_close = lib ? (a2i_close_t) dlsym(lib, "A2I_Client_Close") : 0;
+    if(!a_open || !a_start || !a_stop || !a_note || !a_get || !a_close){
+        printf("mic: liba2i_client.so or its functions are missing, the car microphone is off\n"); fflush(stdout); return 0; }
+    const unsigned rate = 22050, ch = 4;
+    A2I_Params p; memset(&p, 0, sizeof(p));
+    p.reserved0 = 0x02000000; p.devType = 1; p.gapMode = 1; p.uNumberOfPackages = 8; p.uSizeOfPackage = 2048;
+    p.uNumChannels = ch; p.uSizeOfSample = 2; p.uSampleRate = rate; p.pDevIdentifier = "/output_multich_0";
+    p.eBufferFormat = 1; p.writeTrigger = 0x0ABABABA; p.uTimeout = 2000;
+    while(!g_quit){
+        if(!g_mic_want){ usleep(20000); continue; }
+        AMic m;
+        if(amic_init(&m, (int)rate, 16000, g_mic_gain) != 0){ printf("mic: no memory\n"); fflush(stdout); g_mic_want = 0; continue; }
+        void *h = NULL; int rc = a_open(&h, &p);
+        if(rc == 0 && h) rc = a_start(h);
+        if(rc != 0 || !h){
+            printf("mic: /output_multich_0 not opened (%d)\n", rc); fflush(stdout);
+            if(h) a_close(&h);
+            amic_free(&m); g_mic_want = 0; continue; }
+        printf("mic: car microphones (%u Hz, %u channels) -> adapter (16000 Hz mono), gain %d\n", rate, ch, m.gain); fflush(stdout);
+        unsigned long buffers = 0; int reopens = 0, lost = 0; long long last = now_us();
+        g_mic_packets = 0;
+        while(g_mic_want && !g_quit && h){
+            if(now_us() - last > 1500000){
+                a_stop(h); a_close(&h); h = NULL;
+                usleep(300000);
+                if(!g_mic_want || g_quit) break;
+                reopens++;
+                if(a_open(&h, &p) != 0 || !h || a_start(h) != 0){
+                    printf("mic: opening again failed\n"); fflush(stdout);
+                    if(h) a_close(&h);
+                    h = NULL; lost = 1; break; }
+                if(reopens <= 3){ printf("mic: nothing for 1.5 s, opened again (%d)\n", reopens); fflush(stdout); }
+                last = now_us();
+                continue;
+            }
+            if(a_note(h) != 0){ usleep(1000); continue; }
+            void *buf = NULL; unsigned size = 0;
+            if(a_get(h, &buf, &size) != 0 || !buf || !size) continue;
+            if(!buffers++){ printf("mic: first buffer (%u bytes)\n", size); fflush(stdout); }
+            last = now_us();
+            amic_feed(&m, (const short *)buf, (int)(size / (2 * ch)), (int)ch, mic_packet, 0);
+        }
+        if(h){ a_stop(h); a_close(&h); }
+        printf("mic: stopped, %lu buffers taken, %lu packets sent, peak level %d of 32767\n", buffers, g_mic_packets, m.peak); fflush(stdout);
+        amic_free(&m);
+        if(lost) g_mic_want = 0;
+    }
+    return 0;
+}
 static void *audio_thread(void *){
     void *lib = dlopen("liba2i_client.so", RTLD_NOW | RTLD_GLOBAL);
     if(!lib){ printf("audio: dlopen liba2i_client.so failed: %s\n", dlerror()); fflush(stdout); g_audio_off = 1; return 0; }
@@ -424,7 +495,17 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     if(g_asrc){
         int loud = 0; for(int i = 0; i < inFrames * ch && !loud; i += 16) if(in[i] > 8 || in[i] < -8) loud = 1;
         if(loud) g_alast = now_us(); }
-    int outFrames = (int)((long long)inFrames * g_arate / rate);
+    static ARes rs[2]; static short *obuf[2]; static int ocap[2];
+    ARes *r = &rs[alt];
+    if(r->in_rate != rate || r->out_rate != g_arate || r->ch != ch){
+        if(ares_init(r, rate, g_arate, ch) != 0) return; }
+    const int maxOut = ares_max_out(r, inFrames);
+    if(maxOut > ocap[alt]){
+        short *nb = (short *)realloc(obuf[alt], (size_t)maxOut * 4);
+        if(!nb) return;
+        obuf[alt] = nb; ocap[alt] = maxOut; }
+    const int outFrames = ares_run(r, in, inFrames, obuf[alt]);
+    const unsigned char *src = (const unsigned char *)obuf[alt];
     unsigned char *ring = alt ? g_ar2 : g_ar;
     const unsigned mask = (alt ? ARING2 : ARING) - 1;
     pthread_mutex_lock(&g_am);
@@ -432,22 +513,7 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     unsigned freeb = mask + 1 - (*wp - (alt ? g_ard2 : g_ard));
     if((unsigned)outFrames*4 > freeb){ g_adrop++; pthread_mutex_unlock(&g_am); return; }
     if(alt) g_alt_last = now_us();
-    for(int o=0;o<outFrames;o++){
-        long long pos = (long long)o * rate * 256 / g_arate;
-        int i0 = (int)(pos >> 8), fr = (int)(pos & 255);
-        int i1 = i0+1 < inFrames ? i0+1 : i0;
-        short L,R;
-        if(ch == 2){
-            L = (short)((in[i0*2]  *(256-fr) + in[i1*2]  *fr) >> 8);
-            R = (short)((in[i0*2+1]*(256-fr) + in[i1*2+1]*fr) >> 8);
-        } else {
-            L = R = (short)((in[i0]*(256-fr) + in[i1]*fr) >> 8);
-        }
-        unsigned w = *wp & mask;
-        ring[w] = L & 255; ring[(w+1)&mask] = (L>>8)&255;
-        ring[(w+2)&mask] = R & 255; ring[(w+3)&mask] = (R>>8)&255;
-        *wp += 4;
-    }
+    for(int b = 0; b < outFrames * 4; b++){ ring[*wp & mask] = src[b]; *wp += 1; }
     pthread_mutex_unlock(&g_am);
 }
 
@@ -462,7 +528,36 @@ static pthread_t g_vtid;
 static volatile int g_vdepth = 0;
 static unsigned long g_vdropped = 0, g_vskipped = 0;
 
+#define HW_DIR "/dev/shmem/cpd-hw"
+#define HW_BIN "/fs/sda0/carplay/nbt_decoder"
+static int g_hw = 0;
+static char g_hw_dummy[16] = "-236";
+static int g_hw_value_day = 15, g_hw_value_night = 18;
+#define F_NIGHT "/dev/shmem/cpd-night"
+#define F_HMIKEY "/dev/shmem/cpd-hmikey"
+static volatile int g_night = 0;
+static int g_msound = -1;
+static char g_hw_bin[96] = HW_BIN;
+static int g_hw_fps = 60;
+#define HW_FAIL "/var/carplay_hwfail"
+static volatile int g_hw_fd = -1, g_hw_live = 0;
+static volatile long g_hw_video_ms = 0;
+static long ms_now(void);
+static void hw_write(const unsigned char *data, int len){
+    const int fd = g_hw_fd;
+    if(fd < 0) return;
+    while(len > 0){
+        const int w = (int)write(fd, data, len);
+        if(w > 0){ data += w; len -= w; continue; }
+        if(w < 0 && errno == EINTR) continue;
+        g_hw_fd = -1; close(fd);
+        { int f = open(HW_FAIL, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(f >= 0) close(f); }
+        printf("hw: the decoder stopped reading (%s), no picture until the head unit restarts\n", strerror(errno)); fflush(stdout);
+        return;
+    }
+}
 static void vq_push(const unsigned char *data, int len){
+    if(g_hw) g_hw_video_ms = ms_now();
     pthread_mutex_lock(&g_vm);
     if(g_vqt - g_vqh >= VQN){ g_vdropped++; pthread_mutex_unlock(&g_vm); return; }
     VSlot *sl = &g_vq[g_vqt % VQN];
@@ -516,6 +611,7 @@ static int g_gsplit = 1;
 static int g_autoshow = 1;
 static int g_wcretry = 5;
 #define F_LIVE   "/dev/shmem/cpd-live"
+#define F_LOADING "/dev/shmem/cpd-loading"
 #define F_HOLD   "/dev/shmem/cpd-hold"
 #define F_LEAVE  "/dev/shmem/cpd-leave"
 #define F_REHOLD "/dev/shmem/cpd-rehold"
@@ -557,18 +653,14 @@ static void walctl(const char *args){
     if(system(cmd) != 0){ printf("video: WalControl %s failed\n", args); fflush(stdout); }
 }
 #define F_SHOW "/dev/shmem/cpd-show"
-static volatile int g_cam_resume = 0;
-static volatile long g_grab_off_ms = -100000, g_leave_ms = -100000;
 static long ms_now(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return ts.tv_sec*1000L+ts.tv_nsec/1000000L; }
 static void cam_hide(void){
-    { long t = ms_now(); g_cam_resume = g_grab || (t - g_grab_off_ms < 3000 && t - g_leave_ms > 3000); }
     g_cam_active = 1; walctl("1024 visible 0");
     printf("wal: camera %lu visible, hiding CarPlay\n", g_cam); fflush(stdout);
 }
 static void cam_restore(void){
-    if(g_cam_resume){ g_cam_resume = 0; int fd = open(F_SHOW, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(fd >= 0) close(fd);
-        printf("wal: camera gone, asking the plugin to bring CarPlay back\n"); fflush(stdout); }
-    if(!g_grab){ g_cam_active = 0; printf("wal: camera gone, CarPlay stays minimized\n"); fflush(stdout); return; }
+    if(!g_grab){ g_cam_active = 0; int fd = open(F_SHOW, O_WRONLY | O_CREAT | O_TRUNC, 0644); if(fd >= 0) close(fd);
+        printf("wal: camera gone, the plugin is told\n"); fflush(stdout); return; }
     g_cam_active = 0; walctl("zorder 1024 100"); walctl("1024 visible 1"); G.shown_win = 1;
     printf("wal: camera gone, CarPlay restored\n"); fflush(stdout);
 }
@@ -651,9 +743,11 @@ static int gfx_init(void){
     return 0;
 }
 static void session_hide(void){
+    if(g_hw) return;
     if(G.shown_win){ walctl("1024 visible 0"); walctl("zorder 1024 1024"); G.shown_win = 0; }
 }
 static void session_show(void){
+    if(g_hw) return;
     if(!G.shown_win && !g_cam_active){ walctl("zorder 1024 100"); walctl("1024 visible 1"); G.shown_win = 1; }
 }
 static void gfx_fini(void){
@@ -1014,6 +1108,138 @@ static void *video_thread(void *){
     return 0;
 }
 
+static int hw_pid_alive(void){
+    char b[24]; int fd = open(HW_DIR "/pid", O_RDONLY);
+    if(fd < 0) return 0;
+    int n = read(fd, b, sizeof b - 1); close(fd);
+    if(n <= 0) return 0;
+    b[n] = 0;
+    const int pid = atoi(b);
+    return pid > 1 && kill(pid, 0) == 0;
+}
+static void hw_text(const char *path, const char *text){
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, text, strlen(text)) < 0){}
+    close(fd);
+}
+static void hw_value_put(void){
+    const int v = g_night ? g_hw_value_night : g_hw_value_day;
+    if(v >= 0){ char t[16]; snprintf(t, sizeof t, "%d\n", v); hw_text(HW_DIR "/decoder.value", t); }
+    else unlink(HW_DIR "/decoder.value");
+}
+static volatile int g_hw_nudge = 0;
+static volatile long g_hw_idle_ms = 0;
+static int g_hw_show_s = 40;
+static void hw_evidence(void){
+    if(system("(tail -25 /var/carplay_dec.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
+}
+static void *hw_ctl_thread(void *){
+    int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, nudged = 0;
+    while(!g_quit){
+        const long t = ms_now();
+        const int l = g_hw_live, open_gate = t >= g_hw_show_s * 1000L;
+        if(l && !open_gate && !gate_said){ gate_said = 1; printf("hw: picture held until %d s after the start of the head unit\n", g_hw_show_s); fflush(stdout); }
+        if(l && open_gate && !live_file){ live_file = 1; ftouch(F_LIVE); unlink(F_LOADING); }
+        if(!l) live_file = 0;
+        const int want = g_grab && l && open_gate;
+        if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
+            printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
+        if(l && !asked){ asked = 1; send_key(12); }
+        if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
+        if(!l) asked = 0;
+        if(access(HW_DIR "/keyframe", F_OK) == 0){ unlink(HW_DIR "/keyframe"); send_key(12);
+            printf("hw: key frame asked for the decoder\n"); fflush(stdout); }
+        if(access(HW_DIR "/camera.gone", F_OK) == 0){ unlink(HW_DIR "/camera.gone");
+            if(!g_grab) ftouch(F_SHOW);
+            printf("hw: camera gone, %s\n", g_grab ? "the hold page has the focus" : "the plugin is told"); fflush(stdout);
+            hw_evidence(); }
+        if(l && !stall_said && t - g_hw_idle_ms > 10000){ stall_said = 1;
+            printf("hw: the decoder has not taken the stream for 10 s\n"); fflush(stdout);
+            hw_evidence(); }
+        if(stall_said && t - g_hw_idle_ms < 1000){ stall_said = 0;
+            printf("hw: the decoder takes the stream again\n"); fflush(stdout); }
+        usleep(50000);
+    }
+    return 0;
+}
+static void *hw_thread(void *){
+    { char b[32]; int fd = open(LOCKF, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if(fd >= 0){ int n = snprintf(b, sizeof b, "%d\n", (int)getpid()); if(write(fd, b, n) != n){} close(fd); } }
+    mkdir(HW_DIR, 0755);
+    static const char *const places[] = { "/fs/ram3/cpd-h264", "/tmp/cpd-h264", "/var/cpd-h264", "/fs/sda0/carplay/cpd-h264" };
+    const char *fifo = 0;
+    for(unsigned i = 0; i < sizeof places / sizeof places[0] && !fifo; i++){
+        struct stat st;
+        if(mkfifo(places[i], 0600) == 0 || (errno == EEXIST && stat(places[i], &st) == 0 && S_ISFIFO(st.st_mode))) fifo = places[i];
+        else { printf("hw: no pipe at %s (%s)\n", places[i], strerror(errno)); fflush(stdout); }
+    }
+    if(!fifo){ printf("hw: no place for the stream pipe, stopping\n"); fflush(stdout); g_vready = -1; return 0; }
+    printf("hw: stream pipe %s\n", fifo); fflush(stdout);
+    ftouch(HW_DIR "/hidden");
+    if(!strcmp(g_hw_dummy, "off")) ftouch(HW_DIR "/dummy.off");
+    else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
+    printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
+    hw_text(HW_DIR "/decoder.stale", "0\n");
+    hw_value_put();
+    int nudge = 0;
+    if(hw_pid_alive()){ nudge = access(HW_DIR "/nostale", F_OK) != 0;
+        printf("hw: decoder already running, using it%s\n", nudge ? " (it hides a still picture, key frames keep it up)" : ""); fflush(stdout); }
+    else if(access(HW_DIR "/started", F_OK) == 0){
+        printf("hw: the decoder already ran since the head unit started and is gone; not starting it twice, no picture until the head unit restarts\n"); fflush(stdout);
+        g_vready = 1; return 0;
+    } else if(access(g_hw_bin, X_OK) != 0){
+        printf("hw: %s is missing\n", g_hw_bin); fflush(stdout);
+        g_vready = -1; return 0;
+    } else {
+        { struct stat st; if(stat("/var/carplay_dec.log", &st) == 0 && st.st_size > 512 * 1024){ if(truncate("/var/carplay_dec.log", 0) != 0){} } }
+        wait_window_free();
+        ftouch(HW_DIR "/started");
+        ftouch(HW_DIR "/nostale");
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "cd " HW_DIR " && LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/fs/sda0/lib %s"
+                 " --input %s --size 1280x480 --fps %d --hw </dev/null >>/var/carplay_dec.log 2>&1 & echo $! > " HW_DIR "/pid", g_hw_bin, fifo, g_hw_fps);
+        const int rc = system(cmd);
+        printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
+    }
+    g_vready = 1;
+    int fd = -1;
+    while(!g_quit && fd < 0){ fd = open(fifo, O_WRONLY | O_NONBLOCK); if(fd < 0) usleep(200000); }
+    if(fd < 0) return 0;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    g_hw_fd = fd;
+    printf("hw: decoder is reading the stream\n"); fflush(stdout);
+    g_hw_nudge = nudge; g_hw_idle_ms = ms_now();
+    pthread_t ctl; const int have_ctl = pthread_create(&ctl, 0, hw_ctl_thread, 0) == 0;
+    unsigned long dropped = 0;
+    unsigned char *vbuf = (unsigned char *)malloc(BODYMAX);
+    while(!g_quit && vbuf){
+        int len = 0;
+        pthread_mutex_lock(&g_vm);
+        if(g_vqh == g_vqt){
+            g_hw_idle_ms = ms_now();
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 30000000; if(ts.tv_nsec >= 1000000000){ ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+            pthread_cond_timedwait(&g_vc, &g_vm, &ts);
+        }
+        if(g_vqh != g_vqt){
+            VSlot *sl = &g_vq[g_vqh % VQN];
+            len = sl->len > BODYMAX ? BODYMAX : sl->len;
+            memcpy(vbuf, sl->buf, len);
+            g_vqh++; g_vdepth = (int)(g_vqt - g_vqh);
+        }
+        const unsigned long d = g_vdropped;
+        pthread_mutex_unlock(&g_vm);
+        if(len) hw_write(vbuf, len);
+        if(d != dropped){ dropped = d; send_key(12); printf("hw: the decoder fell behind, %lu packets dropped, key frame asked\n", d); fflush(stdout); }
+    }
+    if(have_ctl) pthread_join(ctl, 0);
+    free(vbuf);
+    ftouch(HW_DIR "/hidden");
+    hw_text(HW_DIR "/state", "state=stopped\n");
+    return 0;
+}
 #define CMDFILE "/dev/shmem/cpd.cmd"
 static const struct { const char *name; unsigned code; } g_keys[] = {
     {"left",100},{"right",101},{"seldown",104},{"selup",105},{"back",106},{"up",113},{"down",114},
@@ -1021,11 +1247,93 @@ static const struct { const char *name; unsigned code; } g_keys[] = {
     {"siri",5},{"siriup",6},
 };
 static void send_key(unsigned code){ send_msg(8, &code, 4); }
+#define F_ADAPTER "/dev/shmem/cpd-adapter"
+#define F_LASTDEV "/var/carplay_lastdev"
+#define F_MICMODE "/var/carplay_mic"
+static Adapter g_ad;
+static pthread_mutex_t g_adm;
+static volatile int g_ad_hold = 0;
+static void ad_publish(void){
+    char t[1024];
+    pthread_mutex_lock(&g_adm);
+    const int n = ad_render(&g_ad, t, sizeof t);
+    pthread_mutex_unlock(&g_adm);
+    int fd = open(F_ADAPTER ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, t, n) != n){}
+    close(fd);
+    rename(F_ADAPTER ".tmp", F_ADAPTER);
+}
+static void ad_load(void){
+    char b[32]; int fd = open(F_LASTDEV, O_RDONLY);
+    if(fd >= 0){
+        const int n = read(fd, b, sizeof b - 1); close(fd);
+        if(n >= 17 && ad_is_mac(b, n)){ memcpy(g_ad.last, b, 17); g_ad.last[17] = 0; } }
+    fd = open(F_MICMODE, O_RDONLY);
+    if(fd >= 0){
+        const int n = read(fd, b, sizeof b - 1); close(fd);
+        if(n > 0){ b[n] = 0; g_ad.mic = !strncmp(b, "car", 3) ? 1 : !strncmp(b, "box", 3) ? 2 : !strncmp(b, "phone", 5) ? 3 : 0; } }
+}
+static void ad_save_last(void){
+    int fd = open(F_LASTDEV, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, g_ad.last, 17) != 17){}
+    close(fd);
+}
+static void ad_message(unsigned type, const unsigned char *b, int n){
+    char was[18];
+    int changed = 0;
+    pthread_mutex_lock(&g_adm);
+    strcpy(was, g_ad.last);
+    if(type == 0x0d || (type == 0x0e && !g_ad.name[0])){ ad_copy(g_ad.name, sizeof g_ad.name, (const char *)b, n); changed = 1; }
+    else if(type == 0x12) changed = ad_paired(&g_ad, (const char *)b, n);
+    else if(type == 0x19) changed = ad_settings(&g_ad, (const char *)b, n);
+    else if(type == 2){ if(g_ad.pairing){ ad_pair(&g_ad, 0); changed = 1; } }
+    else if(type == 4){ ad_unplugged(&g_ad); changed = 1; }
+    const int newlast = strcmp(was, g_ad.last) != 0;
+    pthread_mutex_unlock(&g_adm);
+    if(newlast) ad_save_last();
+    if(changed) ad_publish();
+}
+static void ad_mic(int mode){
+    static const char *const names[3] = { "car", "box", "phone" };
+    static const unsigned codes[3] = { 7, 15, 21 };
+    send_key(codes[mode - 1]);
+    g_mic_mode = mode;
+    if(mode != 1) g_mic_want = 0;
+    int fd = open(F_MICMODE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd >= 0){ if(write(fd, names[mode - 1], strlen(names[mode - 1])) < 0){} close(fd); }
+    pthread_mutex_lock(&g_adm); g_ad.mic = mode; pthread_mutex_unlock(&g_adm);
+}
+static int ad_command(const char *w){
+    static const unsigned zero = 0;
+    if(!strcmp(w, "disconnect")){ g_ad_hold = 1; send_msg(0x0f, NULL, 0); }
+    else if(!strcmp(w, "pair")){ g_ad_hold = 1; send_msg(0x0f, NULL, 0);
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 1); pthread_mutex_unlock(&g_adm); }
+    else if(!strcmp(w, "pairstop")){ g_ad_hold = 0;
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm); }
+    else if(!strcmp(w, "mic=car")) ad_mic(1);
+    else if(!strcmp(w, "mic=box")) ad_mic(2);
+    else if(!strcmp(w, "mic=phone")) ad_mic(3);
+    else if(!strncmp(w, "connect=", 8) && ad_is_mac(w + 8, (int)strlen(w + 8))){
+        char m[18]; memcpy(m, w + 8, 17); m[17] = 0;
+        g_ad_hold = 1;
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm);
+        send_msg(0x11, m, 18); }
+    else if(!strcmp(w, "factory")){ g_ad_hold = 0; send_msg(0x77, &zero, 4);
+        pthread_mutex_lock(&g_adm); g_ad.ndev = 0; g_ad.last[0] = 0; ad_unplugged(&g_ad); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm);
+        unlink(F_LASTDEV); }
+    else return 0;
+    ad_publish();
+    printf("cmd: adapter %s\n", w); fflush(stdout);
+    return 1;
+}
 static void run_cmd(const char *w){
     if(!strcmp(w, "sel")){ send_key(104); usleep(80000); send_key(105); printf("cmd: sel (104,105)\n"); fflush(stdout); return; }
     for(unsigned i = 0; i < sizeof(g_keys)/sizeof(g_keys[0]); i++)
         if(!strcmp(w, g_keys[i].name)){ send_key(g_keys[i].code); printf("cmd: %s (%u)\n", w, g_keys[i].code); fflush(stdout); return; }
     if(w[0] >= '0' && w[0] <= '9'){ unsigned c = (unsigned)strtoul(w, 0, 0); send_key(c); printf("cmd: code %u\n", c); fflush(stdout); return; }
+    if(ad_command(w)) return;
     printf("cmd: unknown '%s'\n", w); fflush(stdout);
 }
 static void *cmd_thread(void *){
@@ -1035,10 +1343,18 @@ static void *cmd_thread(void *){
         usleep(100000);
         {
             int want = access(F_HOLD, F_OK) == 0;
-            if(want != g_grab){ g_grab = want; if(!want){ long t = ms_now(); g_grab_off_ms = t; if(g_cam_active && t - g_leave_ms > 3000) g_cam_resume = 1; }
+            if(want != g_grab){ g_grab = want;
                 if(want){ g_ar_want = now_us(); session_show(); } else session_hide();
                 printf("hold: iDrive %s the hold page -> CarPlay %s\n", want ? "is on" : "left", want ? "shown" : "hidden"); fflush(stdout); }
         }
+        {
+            const int night = access(F_NIGHT, F_OK) == 0;
+            if(night != g_night){ g_night = night;
+                if(g_hw) hw_value_put();
+                send_key(night ? 16 : 17);
+                printf("light: headlights %s -> %s theme\n", night ? "on" : "off", night ? "night" : "day"); fflush(stdout); }
+        }
+        if(unlink(F_HMIKEY) == 0) hmi_menu();
         int fd = open(CMDFILE, O_RDONLY);
         if(fd < 0) continue;
         int n = read(fd, buf, sizeof(buf) - 1);
@@ -1079,6 +1395,7 @@ static void fstamp(const char *p){
 }
 static void knob_tilt(unsigned dir){
     if(!g_grab) return;
+    printf("knob: tilt %u\n", dir); fflush(stdout);
     switch(dir){
         case 1: send_key(113); break;
         case 4: send_key(114); break;
@@ -1096,13 +1413,15 @@ static void knob_hardkey(int slot, int down){
     switch(slot){
         case 1: fstamp(F_REHOLD); send_key(200); break;
         case 2: fstamp(F_REHOLD); break;
-        case 0: g_leave_ms = ms_now(); ftouch(F_LEAVE); break;
+        case 0: ftouch(F_LEAVE); break;
         case 4: fstamp(F_REHOLD); send_key(203); break;
         case 6: fstamp(F_REHOLD); send_key(5); break;
         default: fstamp(F_REHOLD); break;
     }
-    if(slot != 0) g_ar_want = now_us() + 1200000;
+    if(slot == 3 || slot == 4) g_ar_want = now_us() + 1200000;
 }
+static volatile unsigned g_ccs_src = 0, g_ccs_dst = 0, g_ccs_counter = 0, g_ccs_known = 0, g_hmi_src = 0, g_hmi_dst = 0;
+static volatile unsigned g_own_c1 = 0x100, g_own_c2 = 0x100; static volatile long g_own_until = 0;
 static void knob_feed(const unsigned char *pl, unsigned ln){
     if(ln < 32 || k_le32(pl+4) != 2) return;
     uint8_t fb = pl[16], inst = pl[17], op = pl[20]; uint16_t fkt = k_le16(pl+18);
@@ -1114,12 +1433,14 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
         if(zone != 0){
             if(zone != g_mfl_dir || now - g_mfl_t >= 400){
                 if(g_grab){ unsigned next = g_mfl_inv ? 205 : 204, prev = g_mfl_inv ? 204 : 205;
-                    send_key(zone > 0 ? next : prev); }
+                    send_key(zone > 0 ? next : prev);
+                    printf("mfl: wheel value 0x%02x -> %s track (%u)\n", v, zone > 0 ? "next" : "previous", zone > 0 ? next : prev); fflush(stdout); }
                 g_mfl_dir = zone; g_mfl_t = now;
             }
         } else g_mfl_dir = 0;
         return;
     }
+    if(fb == 0xE5 && op == 0xC && inst == 0x0F && fkt == 0xC06){ g_hmi_dst = k_le16(pl+12); g_hmi_src = k_le16(pl+14); return; }
     if(fb != 0xE5 || op != 0xC || inst != 0x01) return;
     if(fkt == 0xC10 && dlen >= 7){
         if(d[2]==0xFF || d[5]!=0x1E){ g_k_lastpos = -1; return; }
@@ -1129,6 +1450,8 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
         if(delta) knob_rotary(delta);
     } else if(fkt == 0xC20 && dlen >= 7){
         if(d[2]==0xFF) return;
+        if(k_now() < g_own_until && (d[2] == g_own_c1 || d[2] == g_own_c2)) return;
+        g_ccs_dst = k_le16(pl+12); g_ccs_src = k_le16(pl+14); g_ccs_counter = d[2]; g_ccs_known = 1;
         uint8_t st=d[3], dir=d[4], clus=d[5], sens=d[6];
         if(st > 2) return; int down = st != 0;
         if(clus == 0x1E){ if(sens==1 && down!=g_k_push){ g_k_push=down; knob_push(down); } }
@@ -1181,6 +1504,33 @@ static int aroute(int build){
     if(!build && r == 1) unlink(AROUTE_FLAG);
     if(build && r == -1) unlink(AROUTE_FLAG);
     return r;
+}
+static int hmi_key_msg(unsigned src, unsigned dst, unsigned counter, unsigned status, unsigned bit){
+    unsigned char m[44]; memset(m, 0, sizeof m);
+    put32(m, g_m_client);
+    put32(m + 4, 0); put32(m + 8, 1); put32(m + 12, 0);
+    m[16] = dst; m[17] = dst >> 8; m[18] = src; m[19] = src >> 8;
+    m[20] = 0xE5; m[21] = 0x01; m[22] = 0x20; m[23] = 0x0C; m[24] = 0xC;
+    put32(m + 28, g_m_client); put32(m + 32, 7);
+    m[36] = 0x01; m[37] = 0x1D; m[38] = counter; m[39] = status; m[42] = bit;
+    return dsi_request(0x2, m, sizeof m);
+}
+static unsigned hmi_next_counter(unsigned c){ c = (c + 1) & 0xff; return c == 0xff ? 0 : c; }
+static void hmi_menu(void){
+    unsigned src = g_ccs_src, dst = g_ccs_dst; const char *from = "last controller key";
+    if(!src || !dst){ src = g_hmi_src; dst = g_hmi_dst; from = "controller's periodic message"; }
+    if(g_grab){ printf("hmikey: MENU not sent, CarPlay is on screen\n"); fflush(stdout); return; }
+    if(g_m_client == 0xffffffffu){ printf("hmikey: MENU not sent, no MOST registration\n"); fflush(stdout); return; }
+    if(!src || !dst){ printf("hmikey: MENU not sent, the controller's address has not been seen yet\n"); fflush(stdout); return; }
+    const unsigned known = g_ccs_known, c1 = hmi_next_counter(g_ccs_counter), c2 = hmi_next_counter(c1);
+    g_ccs_counter = c2; g_own_c1 = c1; g_own_c2 = c2; g_own_until = k_now() + 1500;
+    int r0 = 0;
+    if(!known){ r0 = hmi_key_msg(src, dst, 0xFF, 3, 0); usleep(100000); }
+    const int r1 = hmi_key_msg(src, dst, c1, 1, 0x01);
+    usleep(100000);
+    const int r2 = hmi_key_msg(src, dst, c2, 0, 0x01);
+    printf("hmikey: MENU to the HMI (%04X->%04X from the %s, counters %02x %02x%s), send rc=%d %d %d\n",
+           src, dst, from, c1, c2, known ? "" : ", controller silent so far: ff first", r0, r1, r2); fflush(stdout);
 }
 static void most_info(unsigned id, const unsigned char *pl, unsigned ln){
     if(id == 0x80000000u && ln >= 6){
@@ -1264,11 +1614,14 @@ static void log_text(const char *what, const unsigned char *b, int n){
 static void send_open(int W, int H, int FPS){
     unsigned openb[7] = { (unsigned)W,(unsigned)H,(unsigned)FPS, 5, 49152, 2, 2 };
     send_msg(1, openb, sizeof(openb));
-    send_int_file("/tmp/night_mode", 0);
+    send_int_file("/tmp/night_mode", (unsigned)g_night);
     send_int_file("/tmp/hand_drive_mode", 0);
     send_int_file("/tmp/charge_mode", 0);
     send_file("/tmp/box_name", "AutoBox", 7);
     send_int_file("/tmp/screen_dpi", 160);
+    if(g_msound >= 0){ char j[40]; const int n = snprintf(j, sizeof j, "{\"mediaSound\":%d}", g_msound ? 1 : 0);
+        send_msg(0x19, j, n);
+        printf("dongle: sound quality %s asked, in force after the adapter starts again\n", g_msound ? "DVD" : "CD"); fflush(stdout); }
 }
 
 static void on_crash(int sig){
@@ -1303,6 +1656,17 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "chroma=", 7)) g_chroma = (atoi(eq+1) >= 4) ? 4 : 2;
           else if(!strncmp(argv[i], "flip=", 5)) g_flip = atoi(eq+1) & 3;
           else if(!strncmp(argv[i], "show=", 5)) g_autoshow = atoi(eq+1) != 0;
+          else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
+          else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
+          else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value_day = g_hw_value_night = atoi(eq+1);
+          else if(!strncmp(argv[i], "msound=", 7)) g_msound = atoi(eq+1);
+          else if(!strncmp(argv[i], "mic=", 4)) g_mic_mode = !strcmp(eq+1, "car") ? 1 : !strcmp(eq+1, "box") ? 2 : !strcmp(eq+1, "phone") ? 3 : 0;
+          else if(!strncmp(argv[i], "micgain=", 8)) g_mic_gain = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwbin=", 6)) snprintf(g_hw_bin, sizeof g_hw_bin, "%s", eq+1);
+          else if(!strncmp(argv[i], "hwfps=", 6)) g_hw_fps = atoi(eq+1) == 60 ? 60 : 30;
           else if(!strncmp(argv[i], "fbo=", 4)) g_fbo = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "vthreads=", 9)) g_vthreads = atoi(eq+1) == 2 ? 2 : 1;
           else if(!strncmp(argv[i], "gsplit=", 7)) g_gsplit = atoi(eq+1) != 0;
@@ -1325,7 +1689,13 @@ int main(int argc, char **argv){
       argc = n; }
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
-    unlink(F_LIVE); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    unlink(F_HMIKEY);
+    g_night = access(F_NIGHT, F_OK) == 0;
+    printf("light: %s theme at start\n", g_night ? "night" : "day"); fflush(stdout);
+    if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
+    if(unlink("/var/carplay_hw_once") == 0){ g_hw = 1; printf("hw: /var/carplay_hw_once taken, hardware video for this start only\n"); fflush(stdout); }
+    if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
     if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
     else if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
     if(g_asrc && !g_knob_on){ printf("asrc=browser needs the MOST client: knob=0 ignored\n"); g_knob_on = 1; }
@@ -1357,10 +1727,15 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_vm, NULL); pthread_cond_init(&g_vc, NULL);
     pthread_mutex_init(&g_fm, NULL); pthread_cond_init(&g_fc, NULL);
     for(int i = 0; i < FQN; i++) g_fq[i] = av_frame_alloc();
-    if(pthread_create(&g_vtid, NULL, video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
+    if(pthread_create(&g_vtid, NULL, g_hw ? hw_thread : video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
     for(int i = 0; i < 2000 && !g_vready && !g_quit; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
+    pthread_mutex_init(&g_adm, NULL);
+    ad_load();
+    if(g_mic_mode) g_ad.mic = g_mic_mode; else if(g_ad.mic == 1) g_mic_mode = 1;
+    ad_publish();
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
+    { pthread_t mt; pthread_create(&mt, NULL, mic_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
     printf("window up, waiting for dongle\n"); fflush(stdout);
 
@@ -1392,8 +1767,10 @@ int main(int argc, char **argv){
             if(!wifi_init && (got_msg || now - t_sess >= 6)){
                 if(!got_msg){ printf("dongle: still silent after 6 s, continuing anyway\n"); fflush(stdout); t_first = now; }
                 send_key(1000); send_key(g_wifi5g ? 25 : 24); wifi_init = 1;
-                printf("dongle: wifiEnable + wifi%s\n", g_wifi5g ? "5g" : "24g"); fflush(stdout); }
-            if(wifi_init && !phone){
+                printf("dongle: wifiEnable + wifi%s\n", g_wifi5g ? "5g" : "24g"); fflush(stdout);
+                if(g_mic_mode){ send_key(g_mic_mode == 1 ? 7 : g_mic_mode == 2 ? 15 : 21);
+                    printf("dongle: microphone of the %s asked\n", g_mic_mode == 1 ? "car" : g_mic_mode == 2 ? "adapter" : "phone"); fflush(stdout); } }
+            if(wifi_init && !phone && !g_ad_hold){
                 time_t ref = t_first; if(last_prog > ref) ref = last_prog; if(last_wc > ref) ref = last_wc;
                 if(now - ref >= (wc_n ? g_wcretry : 2)){
                     send_key(1002); last_wc = now; wc_n++;
@@ -1412,22 +1789,27 @@ int main(int argc, char **argv){
             if(!got_msg){ got_msg = 1; t_first = time(NULL);
                 printf("dongle: first message (type %u) %ld s after open\n", type, (long)(t_first - t_sess)); fflush(stdout); }
             if(type == 6 && r > 20){
-                if(!first_video){ first_video = 1; phone = 1; ftouch(F_LIVE); printf("dongle: first video packet\n"); fflush(stdout); }
+                if(!first_video){ first_video = 1; phone = 1; g_hw_live = 1; if(!g_hw){ ftouch(F_LIVE); unlink(F_LOADING); } printf("dongle: first video packet\n"); fflush(stdout); }
                 vq_push(body + 20, r - 20);
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
                 int payload = r - 12;
-                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout); }
+                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout);
+                    if(g_mic_mode == 1){ const int c = body[12];
+                        if(c == 8 || c == 4) g_mic_want = 1; else if(c == 9 || c == 5) g_mic_want = 0; } }
                 else if(payload == 4) audio_volume(audioType, *(float*)(body + 4), *(float*)(body + 12));
                 else if(payload > 4) audio_feed(decodeType, audioType, body + 12, payload);
             } else if(type == 170){
                 send_msg(170, NULL, 0);
             } else if(type == 2){
-                phone = 1; last_prog = time(NULL);
+                phone = 1; last_prog = time(NULL); g_ad_hold = 0;
+                ad_message(2, body, 0);
                 pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
+                ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
-                phone = 0; first_video = 0; last_prog = time(NULL); unlink(F_LIVE);
+                phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
+                ad_message(4, body, 0);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1453,19 +1835,22 @@ int main(int argc, char **argv){
             } else if(type == 0x0d || type == 0x0e || type == 0xcc || type == 0x14 || type == 0x19){
                 log_text(type == 0x0d ? "bt name" : type == 0x0e ? "wifi name" : type == 0xcc ? "version" :
                          type == 0x14 ? "manufacturer" : "box settings", body, r);
+                if(type == 0x0d || type == 0x0e || type == 0x19) ad_message(type, body, r);
+            } else if(type == 0x12){
+                log_text("paired list", body, r); ad_message(type, body, r);
             } else if(type != 7 && type != 6){
                 unsigned char *sc = &seen[type & 255];
                 if(*sc < 5){ (*sc)++; printf("dongle: message type 0x%x len %d\n", type, r); fflush(stdout); }
             }
         }
 
-        unlink(F_LIVE);
+        g_hw_live = 0; g_mic_want = 0; unlink(F_LIVE); unlink(F_LOADING);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);
         session_hide();
     }
     pthread_mutex_lock(&g_vm); pthread_cond_signal(&g_vc); pthread_mutex_unlock(&g_vm);
-    unlink(F_LIVE);
+    unlink(F_LIVE); unlink(F_LOADING);
     pthread_join(g_vtid, NULL);
     if(g_athread) pthread_join(g_atid, NULL);
     if(g_mme_detached) mme_route(1);

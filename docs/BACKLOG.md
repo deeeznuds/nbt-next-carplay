@@ -11,6 +11,7 @@
 - Daemon hold6 and plugin v6 (new keys, focus event pool, Open CarPlay button) pass the host scenarios but are not tested on the car yet.
 - The daemon no longer has the mode without the plugin. Without a working plugin it never shows the picture; roll back to the previous daemon in that case.
 
+- Adapter items on the entry page pass the host scenarios but are not tested on the car yet. Open points: removing one saved phone (adapter message 0x22 is not confirmed for CarPlay phones), a real pairing-mode command (pairing is "disconnect and hold auto-connect" for now), whether the waiting sign (label property 8) is drawn on a normal page.
 - Disabled state and busy ring for the "Open CarPlay" button: needs `libAppFramework.A.so` and `libCoreFramework.A.so` from this head unit to check `PluginApp::setProperty`.
 - Stock microphone with its processing for Siri and calls. Lowest priority.
 - Track, artist and album from the dongle (it sends them) to the head unit, so the factory audio views show the real track.
