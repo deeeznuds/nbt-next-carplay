@@ -57,6 +57,7 @@ public:
     ~PluginApp();
     void post(Runnable*,unsigned);
     void triggerEvent(unsigned);
+    void triggerEvent(unsigned,const Parcel&);
     void updateModel(unsigned,const TextID&);
     void addHandler(unsigned,unsigned,const ActionDelegate&);
     void setProperty(unsigned,unsigned,const Parcel&);
@@ -76,6 +77,7 @@ const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusMode
 const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
 const unsigned kRestartAskState=20, kRestartGoState=21;
 const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
+const unsigned kEvPriority=190;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3, kTxtLoading=10 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
@@ -212,12 +214,12 @@ public:
     bool stopping, polling, entryFocused, holdFocused, holdVisible, running;
     unsigned shownText, holds, evIdx, evUses;
     int buttonShown;
-    bool answered;
+    bool answered, prioritySet, popupCloseAgain;
     long window; long long lastSideHoldMs, lastHoldMs;
     Checker checker;
     Watcher watcher;
     Entry():app(0),stopping(false),polling(false),entryFocused(false),holdFocused(false),holdVisible(false),running(false),
-            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
+            shownText(0),holds(0),evIdx(0),evUses(0),buttonShown(-1),answered(true),prioritySet(false),popupCloseAgain(false),window(0),lastSideHoldMs(-100000),lastHoldMs(-100000) {
         checker.e=this; watcher.e=this;
     }
     void showButton(bool on) {
@@ -235,6 +237,18 @@ public:
         if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
         plog(why);
         return hold("back: hold",false);
+    }
+    void closePopup() {
+        static bmw::Parcel* off=0;
+        if(!off)off=new bmw::Parcel(false);
+        off->setDataPos(0);app->triggerEvent(kEvPriority,*off);
+    }
+    void raisePriority() {
+        if(prioritySet||!app)return;
+        prioritySet=true;popupCloseAgain=true;
+        app->triggerEvent(kEvPriority);
+        closePopup();
+        plogv("priority: popup event sent and closed");
     }
     void check(unsigned delay) { if(!checker.pending&&!stopping&&app){checker.pending=true;app->post(&checker,delay);} }
     void hide(const char* why) { plog(why); unlink(kHold); }
@@ -328,6 +342,8 @@ void Watcher::run() {
     if(!e||e->stopping||!e->app)return;
     const bool cur=live();
     if(cur!=prev||e->buttonShown<0)e->showButton(cur);
+    if(e->popupCloseAgain){e->popupCloseAgain=false;e->closePopup();}
+    if(cur&&!g_pdcOn)e->raisePriority();
     if(cur&&!prev){
         plogv("auto: CarPlay session started");
         if(g_pdcOn)g_back=true;
@@ -404,7 +420,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     plog("create, start count",boots+1);
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
     entry.app=app;entry.stopping=false;entry.polling=false;
-    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.buttonShown=-1;
+    entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.buttonShown=-1;entry.prioritySet=false;entry.popupCloseAgain=false;
     entry.entryFocused=entry.holdFocused=entry.holdVisible=false;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
     bmw::ActionDelegate onHold={&entry,&Entry::holdFocus};

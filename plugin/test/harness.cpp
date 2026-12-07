@@ -23,11 +23,13 @@ TextID::TextID(unsigned){}
 struct Q { long long at; Runnable* r; };
 std::vector<Q> q; std::map<unsigned,ActionDelegate> h; std::vector<unsigned> events; std::map<unsigned,int> vis; bool started=false;
 long long ms(){ timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000LL+t.tv_nsec/1000000; }
-class PluginApp { public: PluginApp(IDispatcher&,BasicString<char>,const Bundle&,const Bundle&); ~PluginApp(); void post(Runnable*,unsigned); void triggerEvent(unsigned);
+class PluginApp { public: PluginApp(IDispatcher&,BasicString<char>,const Bundle&,const Bundle&); ~PluginApp(); void post(Runnable*,unsigned); void triggerEvent(unsigned); void triggerEvent(unsigned,const Parcel&);
   void updateModel(unsigned,const TextID&); void addHandler(unsigned,unsigned,const ActionDelegate&); void setProperty(unsigned,unsigned,const Parcel&); bool start(); void cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate&); private: uint32_t o_[1024]; };
 PluginApp::PluginApp(IDispatcher&,BasicString<char>,const Bundle&,const Bundle&){} PluginApp::~PluginApp(){}
 void PluginApp::post(Runnable* r,unsigned d){ Q x={ms()+d,r}; q.push_back(x); }
-void PluginApp::triggerEvent(unsigned e){ printf("[%lld] triggerEvent %u\n",ms()%100000,e); events.push_back(e); }
+std::vector<int> popup;
+void PluginApp::triggerEvent(unsigned e,const Parcel& p){ if(e==190)popup.push_back(p.v?1:0); }
+void PluginApp::triggerEvent(unsigned e){ if(e==190){popup.push_back(1);return;} printf("[%lld] triggerEvent %u\n",ms()%100000,e); events.push_back(e); }
 void PluginApp::updateModel(unsigned,const TextID&){}
 void PluginApp::setProperty(unsigned c,unsigned pr,const Parcel& v){ if(pr==3) vis[c]=v.v?1:0; }
 void PluginApp::addHandler(unsigned st,unsigned ty,const ActionDelegate& d){ h[st*100+ty]=d; }
@@ -55,7 +57,9 @@ int main(){
   ck(bmw::vis[12]==0&&bmw::vis[14]==0&&bmw::vis.count(12),"no phone: open button and separator hidden");
   focus(10,true); pump(1500); ck(bmw::events.empty(),"entry page without a session: no event");
   focus(10,false); focus(13,true); pump(700); ck(!has(H),"hold page without a session: picture stays hidden");
+  ck(bmw::popup.empty(),"no session: no priority event");
   mk(L); pump(1300); ck(has(H),"session starts on the hold page: picture shown");
+  ck(bmw::popup.size()==3&&bmw::popup[0]==1&&bmw::popup[1]==0&&bmw::popup[2]==0,"session: priority popup shown once, closed, closed again");
   ck(bmw::vis[12]==1&&bmw::vis[14]==1,"phone connected: open button and separator shown");
   ck(bmw::events.empty(),"no event needed while the hold page has the focus");
   unlink(L); pump(700); ck(!has(H),"session ends on the hold page: picture hidden");
@@ -118,5 +122,6 @@ int main(){
   focus(10,false); focus(21,true); pump(200); ck(!has(RS),"question, cancel, then the restart page alone: nothing happens");
   focus(21,false); focus(20,true); pump(200); focus(20,false); focus(21,true); pump(200); ck(has(RS),"question then confirm: restart runs");
   unlink(RS); focus(21,false); focus(21,true); pump(200); ck(!has(RS),"restart page again without a new question: nothing happens");
+  ck(bmw::popup.size()==3,"priority popup never sent again");
   pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }
