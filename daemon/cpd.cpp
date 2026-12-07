@@ -31,6 +31,7 @@ extern "C" {
 #include "amix.h"
 #include "ares.h"
 #include "amic.h"
+#include "adapter.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -1246,11 +1247,91 @@ static const struct { const char *name; unsigned code; } g_keys[] = {
     {"siri",5},{"siriup",6},
 };
 static void send_key(unsigned code){ send_msg(8, &code, 4); }
+#define F_ADAPTER "/dev/shmem/cpd-adapter"
+#define F_LASTDEV "/var/carplay_lastdev"
+#define F_MICMODE "/var/carplay_mic"
+static Adapter g_ad;
+static pthread_mutex_t g_adm;
+static volatile int g_ad_hold = 0;
+static void ad_publish(void){
+    char t[1024];
+    pthread_mutex_lock(&g_adm);
+    const int n = ad_render(&g_ad, t, sizeof t);
+    pthread_mutex_unlock(&g_adm);
+    int fd = open(F_ADAPTER ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, t, n) != n){}
+    close(fd);
+    rename(F_ADAPTER ".tmp", F_ADAPTER);
+}
+static void ad_load(void){
+    char b[32]; int fd = open(F_LASTDEV, O_RDONLY);
+    if(fd >= 0){
+        const int n = read(fd, b, sizeof b - 1); close(fd);
+        if(n >= 17 && ad_is_mac(b, n)){ memcpy(g_ad.last, b, 17); g_ad.last[17] = 0; } }
+    fd = open(F_MICMODE, O_RDONLY);
+    if(fd >= 0){
+        const int n = read(fd, b, sizeof b - 1); close(fd);
+        if(n > 0){ b[n] = 0; g_ad.mic = !strncmp(b, "car", 3) ? 1 : !strncmp(b, "box", 3) ? 2 : !strncmp(b, "phone", 5) ? 3 : 0; } }
+}
+static void ad_save_last(void){
+    int fd = open(F_LASTDEV, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return;
+    if(write(fd, g_ad.last, 17) != 17){}
+    close(fd);
+}
+static void ad_message(unsigned type, const unsigned char *b, int n){
+    char was[18];
+    int changed = 0;
+    pthread_mutex_lock(&g_adm);
+    strcpy(was, g_ad.last);
+    if(type == 0x0d || (type == 0x0e && !g_ad.name[0])){ ad_copy(g_ad.name, sizeof g_ad.name, (const char *)b, n); changed = 1; }
+    else if(type == 0x12) changed = ad_paired(&g_ad, (const char *)b, n);
+    else if(type == 0x19) changed = ad_settings(&g_ad, (const char *)b, n);
+    else if(type == 2){ if(g_ad.pairing){ ad_pair(&g_ad, 0); changed = 1; } }
+    else if(type == 4){ ad_unplugged(&g_ad); changed = 1; }
+    const int newlast = strcmp(was, g_ad.last) != 0;
+    pthread_mutex_unlock(&g_adm);
+    if(newlast) ad_save_last();
+    if(changed) ad_publish();
+}
+static void ad_mic(int mode){
+    static const char *const names[3] = { "car", "box", "phone" };
+    static const unsigned codes[3] = { 7, 15, 21 };
+    send_key(codes[mode - 1]);
+    g_mic_mode = mode;
+    if(mode != 1) g_mic_want = 0;
+    int fd = open(F_MICMODE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd >= 0){ if(write(fd, names[mode - 1], strlen(names[mode - 1])) < 0){} close(fd); }
+    pthread_mutex_lock(&g_adm); g_ad.mic = mode; pthread_mutex_unlock(&g_adm);
+}
+static int ad_command(const char *w){
+    static const unsigned zero = 0;
+    if(!strcmp(w, "disconnect")){ g_ad_hold = 1; send_msg(0x0f, NULL, 0); }
+    else if(!strcmp(w, "pair")){ g_ad_hold = 1; send_msg(0x0f, NULL, 0);
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 1); pthread_mutex_unlock(&g_adm); }
+    else if(!strcmp(w, "pairstop")){ g_ad_hold = 0;
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm); }
+    else if(!strcmp(w, "mic=car")) ad_mic(1);
+    else if(!strcmp(w, "mic=box")) ad_mic(2);
+    else if(!strcmp(w, "mic=phone")) ad_mic(3);
+    else if(!strncmp(w, "connect=", 8) && ad_is_mac(w + 8, (int)strlen(w + 8))){
+        char m[18]; memcpy(m, w + 8, 17); m[17] = 0;
+        g_ad_hold = 1;
+        pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm);
+        send_msg(0x11, m, 18); }
+    else if(!strcmp(w, "factory")){ g_ad_hold = 0; send_msg(0x77, &zero, 4); }
+    else return 0;
+    ad_publish();
+    printf("cmd: adapter %s\n", w); fflush(stdout);
+    return 1;
+}
 static void run_cmd(const char *w){
     if(!strcmp(w, "sel")){ send_key(104); usleep(80000); send_key(105); printf("cmd: sel (104,105)\n"); fflush(stdout); return; }
     for(unsigned i = 0; i < sizeof(g_keys)/sizeof(g_keys[0]); i++)
         if(!strcmp(w, g_keys[i].name)){ send_key(g_keys[i].code); printf("cmd: %s (%u)\n", w, g_keys[i].code); fflush(stdout); return; }
     if(w[0] >= '0' && w[0] <= '9'){ unsigned c = (unsigned)strtoul(w, 0, 0); send_key(c); printf("cmd: code %u\n", c); fflush(stdout); return; }
+    if(ad_command(w)) return;
     printf("cmd: unknown '%s'\n", w); fflush(stdout);
 }
 static void *cmd_thread(void *){
@@ -1647,8 +1728,12 @@ int main(int argc, char **argv){
     if(pthread_create(&g_vtid, NULL, g_hw ? hw_thread : video_thread, NULL) != 0){ printf("video thread failed\n"); return 1; }
     for(int i = 0; i < 2000 && !g_vready && !g_quit; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
+    pthread_mutex_init(&g_adm, NULL);
+    ad_load();
+    if(g_mic_mode) g_ad.mic = g_mic_mode; else if(g_ad.mic == 1) g_mic_mode = 1;
+    ad_publish();
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
-    if(g_mic_mode == 1){ pthread_t mt; pthread_create(&mt, NULL, mic_thread, NULL); }
+    { pthread_t mt; pthread_create(&mt, NULL, mic_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
     printf("window up, waiting for dongle\n"); fflush(stdout);
 
@@ -1683,7 +1768,7 @@ int main(int argc, char **argv){
                 printf("dongle: wifiEnable + wifi%s\n", g_wifi5g ? "5g" : "24g"); fflush(stdout);
                 if(g_mic_mode){ send_key(g_mic_mode == 1 ? 7 : g_mic_mode == 2 ? 15 : 21);
                     printf("dongle: microphone of the %s asked\n", g_mic_mode == 1 ? "car" : g_mic_mode == 2 ? "adapter" : "phone"); fflush(stdout); } }
-            if(wifi_init && !phone){
+            if(wifi_init && !phone && !g_ad_hold){
                 time_t ref = t_first; if(last_prog > ref) ref = last_prog; if(last_wc > ref) ref = last_wc;
                 if(now - ref >= (wc_n ? g_wcretry : 2)){
                     send_key(1002); last_wc = now; wc_n++;
@@ -1715,12 +1800,14 @@ int main(int argc, char **argv){
             } else if(type == 170){
                 send_msg(170, NULL, 0);
             } else if(type == 2){
-                phone = 1; last_prog = time(NULL);
+                phone = 1; last_prog = time(NULL); g_ad_hold = 0;
+                ad_message(2, body, 0);
                 pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
                 ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
                 phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
+                ad_message(4, body, 0);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1746,6 +1833,9 @@ int main(int argc, char **argv){
             } else if(type == 0x0d || type == 0x0e || type == 0xcc || type == 0x14 || type == 0x19){
                 log_text(type == 0x0d ? "bt name" : type == 0x0e ? "wifi name" : type == 0xcc ? "version" :
                          type == 0x14 ? "manufacturer" : "box settings", body, r);
+                if(type == 0x0d || type == 0x0e || type == 0x19) ad_message(type, body, r);
+            } else if(type == 0x12){
+                log_text("paired list", body, r); ad_message(type, body, r);
             } else if(type != 7 && type != 6){
                 unsigned char *sc = &seen[type & 255];
                 if(*sc < 5){ (*sc)++; printf("dongle: message type 0x%x len %d\n", type, r); fflush(stdout); }
