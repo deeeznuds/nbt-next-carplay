@@ -41,3 +41,5 @@ CarPlay is opened from Multimedia > CarPlay > Open CarPlay. It also comes up by 
 ## Licence note
 
 The plugin is derived from nbt-android-auto and NBT-AAD, both under PolyForm Noncommercial 1.0.0. Their notices at the top of the plugin source must stay.
+
+`daemon/speexdsp/` is a copy of the Speex DSP library (BSD licence, see `daemon/speexdsp/COPYING`).

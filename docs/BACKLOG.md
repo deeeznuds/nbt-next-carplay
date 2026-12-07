@@ -13,6 +13,7 @@
 
 - Adapter items on the entry page pass the host scenarios but are not tested on the car yet. Open points: removing one saved phone (adapter message 0x22 is not confirmed for CarPlay phones), a real pairing-mode command (pairing is "disconnect and hold auto-connect" for now), whether the waiting sign (label property 8) is drawn on a normal page.
 - Disabled state and busy ring for the "Open CarPlay" button: needs `libAppFramework.A.so` and `libCoreFramework.A.so` from this head unit to check `PluginApp::setProperty`.
+- Echo canceller (`daemon/aec.h`) passes the host test with a synthetic echo but is not tested in the car yet; check that the caller no longer hears themselves and that the CPU load of the daemon stays acceptable.
 - Stock microphone with its processing for Siri and calls. Lowest priority.
 - Track, artist and album from the dongle (it sends them) to the head unit, so the factory audio views show the real track.
 - More dongle features: calls, dark / light theme, launching Maps / Music / Phone from NAV / MEDIA / COM, car GPS to the phone, listing and forgetting paired phones.

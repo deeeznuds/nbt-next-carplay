@@ -31,6 +31,7 @@ extern "C" {
 #include "amix.h"
 #include "ares.h"
 #include "amic.h"
+#include "aec.h"
 #include "adapter.h"
 #define MAGIC 0x55aa55aaUL
 
@@ -244,14 +245,33 @@ typedef int (*a2i_close_t)(void **);
 typedef int (*a2i_info_t)(const char *, void *);
 
 static int g_mic_mode = 0, g_mic_gain = 4;
+static AEC g_aec;
+static int g_aec_on = 1, g_aec_ok = 0;
+static void aec_tap(const short *mix, unsigned frames){
+    static ARes rs; static int ready = 0;
+    static short conv[(AFRAMES / 3 + 8) * 2], mono[AFRAMES / 3 + 8];
+    if(!g_aec_ok) return;
+    if(!ready){ if(ares_init(&rs, 48000, 16000, 2) != 0) return; ready = 1; }
+    if(ares_max_out(&rs, (int)frames) > AFRAMES / 3 + 8) return;
+    const int made = ares_run(&rs, mix, (int)frames, conv);
+    for(int i = 0; i < made; i++) mono[i] = (short)(((int)conv[i * 2] + conv[i * 2 + 1]) / 2);
+    aec_ref(&g_aec, mono, made);
+}
 static volatile int g_mic_want = 0;
 static unsigned long g_mic_packets = 0;
 static void mic_packet(const short *samples, int count, void *){
     unsigned char b[12 + AMIC_PACKET * 2];
     const unsigned decodeType = 5, audioType = 3; const float volume = 0.0f;
     memcpy(b, &decodeType, 4); memcpy(b + 4, &volume, 4); memcpy(b + 8, &audioType, 4);
-    memcpy(b + 12, samples, (size_t)count * 2);
-    send_msg(7, b, 12 + count * 2);
+    if(g_aec_ok && count == AMIC_PACKET){
+        short clean[AMIC_PACKET];
+        const int n = aec_run(&g_aec, samples, count, clean);
+        memcpy(b + 12, clean, (size_t)n * 2);
+        send_msg(7, b, 12 + n * 2);
+    } else {
+        memcpy(b + 12, samples, (size_t)count * 2);
+        send_msg(7, b, 12 + count * 2);
+    }
     g_mic_packets++;
 }
 static void *mic_thread(void *){
@@ -282,6 +302,7 @@ static void *mic_thread(void *){
         printf("mic: car microphones (%u Hz, %u channels) -> adapter (16000 Hz mono), gain %d\n", rate, ch, m.gain); fflush(stdout);
         unsigned long buffers = 0; int reopens = 0, lost = 0; long long last = now_us();
         g_mic_packets = 0;
+        if(g_aec_ok) aec_restart(&g_aec);
         while(g_mic_want && !g_quit && h){
             if(now_us() - last > 1500000){
                 a_stop(h); a_close(&h); h = NULL;
@@ -361,6 +382,7 @@ static void *audio_thread(void *){
         }
         pthread_mutex_unlock(&g_am);
         audio_mix(tmp, frames, take);
+        aec_tap(tmp, frames);
         float *o = (float *)buf;
         for(unsigned f = 0; f < frames; f++){
             float l = tmp[f * 2] / 32768.0f;
@@ -459,6 +481,7 @@ static void *audio_thread_browser(void *){
         pthread_mutex_unlock(&g_am);
         memset(o + take * 4, 0, size - take * 4);
         audio_mix((short *)o, frames, take);
+        aec_tap((short *)o, frames);
         int w = a_write(h, buf, size, 0);
         if(w != 0 && errs++ < 6){ printf("audio: Out_Write rc=%d\n", w); fflush(stdout); }
         if(++written == 2){ printf("audio: A2I stream started\n"); fflush(stdout); }
@@ -1662,6 +1685,7 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "msound=", 7)) g_msound = atoi(eq+1);
           else if(!strncmp(argv[i], "mic=", 4)) g_mic_mode = !strcmp(eq+1, "car") ? 1 : !strcmp(eq+1, "box") ? 2 : !strcmp(eq+1, "phone") ? 3 : 0;
           else if(!strncmp(argv[i], "micgain=", 8)) g_mic_gain = atoi(eq+1);
+          else if(!strncmp(argv[i], "aec=", 4)) g_aec_on = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
           else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
@@ -1735,6 +1759,7 @@ int main(int argc, char **argv){
     if(g_mic_mode) g_ad.mic = g_mic_mode; else if(g_ad.mic == 1) g_mic_mode = 1;
     ad_publish();
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
+    if(g_aec_on){ g_aec_ok = aec_init(&g_aec) == 0; printf("aec: echo canceller %s\n", g_aec_ok ? "on" : "failed to start, off"); fflush(stdout); }
     { pthread_t mt; pthread_create(&mt, NULL, mic_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
     printf("window up, waiting for dongle\n"); fflush(stdout);

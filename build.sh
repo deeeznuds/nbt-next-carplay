@@ -8,7 +8,12 @@ mkdir -p "$OUT"
 
 daemon() {
     cd "$ROOT/daemon"
-    "$TC/qcc.sh" -O2 -msse2 -g -fno-exceptions -fno-rtti -I "$TC/ffmpeg" -I . -o "$OUT/cpd.debug" cpd.cpp \
+    SPX="$OUT/speexdsp"
+    rm -rf "$SPX" && mkdir -p "$SPX"
+    for f in fftwrap filterbank kiss_fft kiss_fftr mdf preprocess; do
+        "$TC/qcc.sh" -c -O2 -msse2 -DHAVE_CONFIG_H -I speexdsp -o "$SPX/$f.o" "speexdsp/$f.c"
+    done
+    "$TC/qcc.sh" -O2 -msse2 -g -fno-exceptions -fno-rtti -I "$TC/ffmpeg" -I . -o "$OUT/cpd.debug" cpd.cpp "$SPX"/*.o \
         "$TC/ffmpeg/libavcodec/libavcodec.a" "$TC/ffmpeg/libavutil/libavutil.a" \
         "$TC/wal/libwal_nvidia.so" "$TC/wal/libKD.so" "$TC/wal/libGLESv2_CM.so" "$TC/wal/libEGL.so" \
         -lusbdi -lm -Wl,--unresolved-symbols=ignore-in-shared-libs
@@ -42,6 +47,12 @@ daemon_test() {
     "$OUT/ares_test"
     g++ -O2 -Wall -o "$OUT/amic_test" "$ROOT/daemon/test/amic_test.cpp"
     "$OUT/amic_test"
+    mkdir -p "$OUT/speexdsp_host"
+    for f in fftwrap filterbank kiss_fft kiss_fftr mdf preprocess; do
+        gcc -c -O2 -w -DHAVE_CONFIG_H -I "$ROOT/daemon/speexdsp" -o "$OUT/speexdsp_host/$f.o" "$ROOT/daemon/speexdsp/$f.c"
+    done
+    g++ -O2 -w -I "$ROOT/daemon/speexdsp" -I "$ROOT/daemon" -o "$OUT/aec_test" "$ROOT/daemon/test/aec_test.cpp" "$OUT/speexdsp_host"/*.o -lm -lpthread
+    "$OUT/aec_test"
     g++ -O1 -Wall -o "$OUT/adapter_test" "$ROOT/daemon/test/adapter_test.cpp"
     "$OUT/adapter_test"
 }
