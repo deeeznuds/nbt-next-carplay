@@ -30,6 +30,7 @@ extern "C" {
 #endif
 #include "amix.h"
 #include "ares.h"
+#include "amic.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -241,6 +242,73 @@ typedef int (*a2i_write_t)(void *, void *, unsigned, unsigned);
 typedef int (*a2i_close_t)(void **);
 typedef int (*a2i_info_t)(const char *, void *);
 
+static int g_mic_mode = 0, g_mic_gain = 4;
+static volatile int g_mic_want = 0;
+static unsigned long g_mic_packets = 0;
+static void mic_packet(const short *samples, int count, void *){
+    unsigned char b[12 + AMIC_PACKET * 2];
+    const unsigned decodeType = 5, audioType = 3; const float volume = 0.0f;
+    memcpy(b, &decodeType, 4); memcpy(b + 4, &volume, 4); memcpy(b + 8, &audioType, 4);
+    memcpy(b + 12, samples, (size_t)count * 2);
+    send_msg(7, b, 12 + count * 2);
+    g_mic_packets++;
+}
+static void *mic_thread(void *){
+    void *lib = dlopen("liba2i_client.so", RTLD_NOW | RTLD_GLOBAL);
+    a2i_open_t   a_open  = lib ? (a2i_open_t)  dlsym(lib, "A2I_Client_Open") : 0;
+    a2i_h_t      a_start = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_Start") : 0;
+    a2i_h_t      a_stop  = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_Stop") : 0;
+    a2i_h_t      a_note  = lib ? (a2i_h_t)     dlsym(lib, "A2I_Client_GetNotification") : 0;
+    a2i_getbuf_t a_get   = lib ? (a2i_getbuf_t)dlsym(lib, "A2I_Client_GetBuffer") : 0;
+    a2i_close_t  a_close = lib ? (a2i_close_t) dlsym(lib, "A2I_Client_Close") : 0;
+    if(!a_open || !a_start || !a_stop || !a_note || !a_get || !a_close){
+        printf("mic: liba2i_client.so or its functions are missing, the car microphone is off\n"); fflush(stdout); return 0; }
+    const unsigned rate = 22050, ch = 4;
+    A2I_Params p; memset(&p, 0, sizeof(p));
+    p.reserved0 = 0x02000000; p.devType = 1; p.gapMode = 1; p.uNumberOfPackages = 8; p.uSizeOfPackage = 2048;
+    p.uNumChannels = ch; p.uSizeOfSample = 2; p.uSampleRate = rate; p.pDevIdentifier = "/output_multich_0";
+    p.eBufferFormat = 1; p.writeTrigger = 0x0ABABABA; p.uTimeout = 2000;
+    while(!g_quit){
+        if(!g_mic_want){ usleep(20000); continue; }
+        AMic m;
+        if(amic_init(&m, (int)rate, 16000, g_mic_gain) != 0){ printf("mic: no memory\n"); fflush(stdout); g_mic_want = 0; continue; }
+        void *h = NULL; int rc = a_open(&h, &p);
+        if(rc == 0 && h) rc = a_start(h);
+        if(rc != 0 || !h){
+            printf("mic: /output_multich_0 not opened (%d)\n", rc); fflush(stdout);
+            if(h) a_close(&h);
+            amic_free(&m); g_mic_want = 0; continue; }
+        printf("mic: car microphones (%u Hz, %u channels) -> adapter (16000 Hz mono), gain %d\n", rate, ch, m.gain); fflush(stdout);
+        unsigned long buffers = 0; int reopens = 0; long long last = now_us();
+        g_mic_packets = 0;
+        while(g_mic_want && !g_quit && h){
+            if(now_us() - last > 1500000){
+                a_stop(h); a_close(&h); h = NULL;
+                usleep(300000);
+                if(!g_mic_want || g_quit) break;
+                reopens++;
+                if(a_open(&h, &p) != 0 || !h || a_start(h) != 0){
+                    printf("mic: opening again failed\n"); fflush(stdout);
+                    if(h) a_close(&h);
+                    h = NULL; break; }
+                if(reopens <= 3){ printf("mic: nothing for 1.5 s, opened again (%d)\n", reopens); fflush(stdout); }
+                last = now_us();
+                continue;
+            }
+            if(a_note(h) != 0){ usleep(1000); continue; }
+            void *buf = NULL; unsigned size = 0;
+            if(a_get(h, &buf, &size) != 0 || !buf || !size) continue;
+            if(!buffers++){ printf("mic: first buffer (%u bytes)\n", size); fflush(stdout); }
+            last = now_us();
+            amic_feed(&m, (const short *)buf, (int)(size / (2 * ch)), (int)ch, mic_packet, 0);
+        }
+        if(h){ a_stop(h); a_close(&h); }
+        printf("mic: stopped, %lu buffers taken, %lu packets sent, peak level %d of 32767\n", buffers, g_mic_packets, m.peak); fflush(stdout);
+        amic_free(&m);
+        if(!h) g_mic_want = 0;
+    }
+    return 0;
+}
 static void *audio_thread(void *){
     void *lib = dlopen("liba2i_client.so", RTLD_NOW | RTLD_GLOBAL);
     if(!lib){ printf("audio: dlopen liba2i_client.so failed: %s\n", dlerror()); fflush(stdout); g_audio_off = 1; return 0; }
@@ -1509,6 +1577,8 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
           else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value_day = g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "msound=", 7)) g_msound = atoi(eq+1);
+          else if(!strncmp(argv[i], "mic=", 4)) g_mic_mode = !strcmp(eq+1, "car") ? 1 : !strcmp(eq+1, "box") ? 2 : !strcmp(eq+1, "phone") ? 3 : 0;
+          else if(!strncmp(argv[i], "micgain=", 8)) g_mic_gain = atoi(eq+1);
           else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
           else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
@@ -1578,6 +1648,7 @@ int main(int argc, char **argv){
     for(int i = 0; i < 2000 && !g_vready && !g_quit; i++) usleep(50000);
     if(g_vready != 1){ printf("window setup failed\n"); return 1; }
     { pthread_t ct; pthread_create(&ct, NULL, cmd_thread, NULL); }
+    if(g_mic_mode == 1){ pthread_t mt; pthread_create(&mt, NULL, mic_thread, NULL); }
     if(g_knob_on){ pthread_t kt; pthread_create(&kt, NULL, knob_init_thread, NULL); }
     printf("window up, waiting for dongle\n"); fflush(stdout);
 
@@ -1609,7 +1680,9 @@ int main(int argc, char **argv){
             if(!wifi_init && (got_msg || now - t_sess >= 6)){
                 if(!got_msg){ printf("dongle: still silent after 6 s, continuing anyway\n"); fflush(stdout); t_first = now; }
                 send_key(1000); send_key(g_wifi5g ? 25 : 24); wifi_init = 1;
-                printf("dongle: wifiEnable + wifi%s\n", g_wifi5g ? "5g" : "24g"); fflush(stdout); }
+                printf("dongle: wifiEnable + wifi%s\n", g_wifi5g ? "5g" : "24g"); fflush(stdout);
+                if(g_mic_mode){ send_key(g_mic_mode == 1 ? 7 : g_mic_mode == 2 ? 15 : 21);
+                    printf("dongle: microphone of the %s asked\n", g_mic_mode == 1 ? "car" : g_mic_mode == 2 ? "adapter" : "phone"); fflush(stdout); } }
             if(wifi_init && !phone){
                 time_t ref = t_first; if(last_prog > ref) ref = last_prog; if(last_wc > ref) ref = last_wc;
                 if(now - ref >= (wc_n ? g_wcretry : 2)){
@@ -1634,7 +1707,9 @@ int main(int argc, char **argv){
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
                 int payload = r - 12;
-                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout); }
+                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout);
+                    if(g_mic_mode == 1){ const int c = body[12];
+                        if(c == 8 || c == 4) g_mic_want = 1; else if(c == 9 || c == 5) g_mic_want = 0; } }
                 else if(payload == 4) audio_volume(audioType, *(float*)(body + 4), *(float*)(body + 12));
                 else if(payload > 4) audio_feed(decodeType, audioType, body + 12, payload);
             } else if(type == 170){
@@ -1645,7 +1720,7 @@ int main(int argc, char **argv){
                 ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
-                phone = 0; first_video = 0; g_hw_live = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
+                phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
                 last_prog = time(NULL);
@@ -1677,7 +1752,7 @@ int main(int argc, char **argv){
             }
         }
 
-        g_hw_live = 0; unlink(F_LIVE); unlink(F_LOADING);
+        g_hw_live = 0; g_mic_want = 0; unlink(F_LIVE); unlink(F_LOADING);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);
         session_hide();

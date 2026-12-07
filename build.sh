@@ -40,6 +40,8 @@ daemon_test() {
     "$OUT/amix_test"
     g++ -O2 -Wall -o "$OUT/ares_test" "$ROOT/daemon/test/ares_test.cpp"
     "$OUT/ares_test"
+    g++ -O2 -Wall -o "$OUT/amic_test" "$ROOT/daemon/test/amic_test.cpp"
+    "$OUT/amic_test"
 }
 
 case "$1" in
