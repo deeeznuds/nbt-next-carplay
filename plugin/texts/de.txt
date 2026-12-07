@@ -9,3 +9,17 @@
 8=Abbrechen
 9=Neustart...
 10=CarPlay wird geladen...
+11=Aktives Gerät
+12=Keine Verbindungen
+13=Gespeicherte Geräte
+14=Telefon trennen
+15=Neues Telefon verbinden
+16=Warten auf das Telefon...
+17=Mikrofon
+18=Adapter
+19=Telefon
+20=Fahrzeug
+21=Adapter zurücksetzen
+22=Adapter auf Werkseinstellungen zurücksetzen?
+23=Zurücksetzen
+24=Adapter wird zurückgesetzt...

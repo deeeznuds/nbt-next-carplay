@@ -9,3 +9,17 @@
 8=Annulla
 9=Riavvio...
 10=Caricamento di CarPlay...
+11=Dispositivo attivo
+12=Nessuna connessione
+13=Dispositivi salvati
+14=Disconnetti telefono
+15=Collega un nuovo telefono
+16=In attesa del telefono...
+17=Microfono
+18=Adattatore
+19=Telefono
+20=Veicolo
+21=Ripristina adattatore
+22=Ripristinare l'adattatore alle impostazioni di fabbrica?
+23=Ripristina
+24=Ripristino dell'adattatore...

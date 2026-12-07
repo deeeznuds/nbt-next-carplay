@@ -1320,7 +1320,9 @@ static int ad_command(const char *w){
         g_ad_hold = 1;
         pthread_mutex_lock(&g_adm); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm);
         send_msg(0x11, m, 18); }
-    else if(!strcmp(w, "factory")){ g_ad_hold = 0; send_msg(0x77, &zero, 4); }
+    else if(!strcmp(w, "factory")){ g_ad_hold = 0; send_msg(0x77, &zero, 4);
+        pthread_mutex_lock(&g_adm); g_ad.ndev = 0; g_ad.last[0] = 0; ad_unplugged(&g_ad); ad_pair(&g_ad, 0); pthread_mutex_unlock(&g_adm);
+        unlink(F_LASTDEV); }
     else return 0;
     ad_publish();
     printf("cmd: adapter %s\n", w); fflush(stdout);

@@ -9,3 +9,17 @@
 8=Annuler
 9=Redémarrage...
 10=Chargement de CarPlay...
+11=Appareil actif
+12=Aucune connexion
+13=Appareils enregistrés
+14=Déconnecter le téléphone
+15=Connecter un nouveau téléphone
+16=En attente du téléphone...
+17=Microphone
+18=Adaptateur
+19=Téléphone
+20=Véhicule
+21=Réinitialiser l'adaptateur
+22=Réinitialiser l'adaptateur aux réglages d'usine ?
+23=Réinitialiser
+24=Réinitialisation de l'adaptateur...

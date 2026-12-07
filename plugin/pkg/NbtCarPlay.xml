@@ -8,6 +8,21 @@
       <hmiAction id="16" target="20"/>
       <hmiAction id="17" target="21"/>
       <hmiAction id="18" target="10"/>
+      <raAction id="700"/>
+      <hmiAction id="701" target="720"/>
+      <hmiAction id="702" target="730"/>
+      <hmiAction id="703" target="731"/>
+      <raAction id="710"/>
+      <raAction id="711"/>
+      <raAction id="712"/>
+      <raAction id="713"/>
+      <raAction id="714"/>
+      <raAction id="715"/>
+      <raAction id="716"/>
+      <raAction id="717"/>
+      <raAction id="740"/>
+      <raAction id="741"/>
+      <raAction id="742"/>
     </actions>
     <models>
       <textIdModel id="3" textId="1" preinst="false"/>
@@ -20,6 +35,34 @@
       <textIdModel id="23" textId="7" preinst="false"/>
       <textIdModel id="24" textId="8" preinst="false"/>
       <textIdModel id="25" textId="9" preinst="false"/>
+      <raBoolModel id="745"/>
+      <raBoolModel id="746"/>
+      <raBoolModel id="747"/>
+      <raDataModel id="750"/>
+      <raDataModel id="751"/>
+      <raDataModel id="752"/>
+      <raDataModel id="760"/>
+      <raDataModel id="761"/>
+      <raDataModel id="762"/>
+      <raDataModel id="763"/>
+      <raDataModel id="764"/>
+      <raDataModel id="765"/>
+      <raDataModel id="766"/>
+      <raDataModel id="767"/>
+      <textIdModel id="770" textId="11" preinst="false"/>
+      <textIdModel id="771" textId="12" preinst="false"/>
+      <textIdModel id="772" textId="13" preinst="false"/>
+      <textIdModel id="773" textId="14" preinst="false"/>
+      <textIdModel id="774" textId="15" preinst="false"/>
+      <textIdModel id="775" textId="16" preinst="false"/>
+      <textIdModel id="776" textId="17" preinst="false"/>
+      <textIdModel id="777" textId="18" preinst="false"/>
+      <textIdModel id="778" textId="19" preinst="false"/>
+      <textIdModel id="779" textId="20" preinst="false"/>
+      <textIdModel id="780" textId="21" preinst="false"/>
+      <textIdModel id="781" textId="22" preinst="false"/>
+      <textIdModel id="782" textId="23" preinst="false"/>
+      <textIdModel id="783" textId="24" preinst="false"/>
     </models>
     <events>
       <popupEvent id="190" priority="3" target="50"/>
@@ -530,6 +573,30 @@
           <label id="11" model="4" text="CarPlay"><properties><property id="2" value="false"/></properties></label>
           <separator id="14"/>
           <button id="12" action="6" model="7" text="Open CarPlay"/>
+          <label id="800" model="750" text="Adapter"><properties><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <separator id="801"/>
+          <label id="802" model="770" text="Active device"><properties><property id="2" value="false"/></properties></label>
+          <label id="803" model="751" text="Phone"><properties><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="804" model="771" text="No connections"><properties><property id="2" value="false"/></properties></label>
+          <button id="805" action="700" model="773" text="Disconnect phone"><properties><property id="3" value="false"/></properties></button>
+          <separator id="806"/>
+          <label id="807" model="772" text="Saved devices"><properties><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <button id="810" action="710" model="760" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="811" action="711" model="761" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="812" action="712" model="762" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="813" action="713" model="763" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="814" action="714" model="764" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="815" action="715" model="765" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="816" action="716" model="766" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="817" action="717" model="767" text="Phone"><properties><property id="3" value="false"/></properties></button>
+          <button id="820" action="701" model="774" text="Connect a new phone"/>
+          <separator id="821"/>
+          <label id="830" model="776" text="Microphone"><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="831" action="740" model="745" textModel="777" text="Adapter"/>
+          <radiobutton id="832" action="741" model="746" textModel="778" text="Phone"/>
+          <radiobutton id="833" action="742" model="747" textModel="779" text="Car"><properties><property id="3" value="false"/></properties></radiobutton>
+          <separator id="834"/>
+          <button id="835" action="702" model="780" text="Reset adapter"/>
           <button id="27" action="16" model="19" text="Restart NBT"/>
         </components>
       </hmiState>
@@ -548,6 +615,26 @@
       <hmiState id="21" parentId="20" textModel="19" text="Restart NBT">
         <components>
           <label id="31" model="25" text="Restarting..."><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="720" parentId="10" textModel="774" text="Connect a new phone">
+        <components>
+          <label id="840" model="750" text="Adapter"><properties><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="841" model="752" text="PIN"><properties><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="842" model="775" text="Waiting for the phone..."><properties><property id="2" value="false"/><property id="8" value="true"/></properties></label>
+          <button id="843" action="18" model="24" text="Cancel"/>
+        </components>
+      </hmiState>
+      <hmiState id="730" parentId="10" textModel="780" text="Reset adapter">
+        <components>
+          <label id="850" model="781" text="Reset the adapter to factory settings?"><properties><property id="2" value="false"/></properties></label>
+          <button id="851" action="18" model="24" text="Cancel"/>
+          <button id="852" action="703" model="782" text="Reset"/>
+        </components>
+      </hmiState>
+      <hmiState id="731" parentId="730" textModel="780" text="Reset adapter">
+        <components>
+          <label id="853" model="783" text="Resetting the adapter..."><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
       <popupHmiState id="50" textModel="3">

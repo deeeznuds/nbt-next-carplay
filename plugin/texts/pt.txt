@@ -9,3 +9,17 @@
 8=Cancelar
 9=A reiniciar...
 10=A carregar CarPlay...
+11=Dispositivo ativo
+12=Sem ligações
+13=Dispositivos guardados
+14=Desligar telefone
+15=Ligar um novo telefone
+16=A aguardar o telefone...
+17=Microfone
+18=Adaptador
+19=Telefone
+20=Veículo
+21=Repor adaptador
+22=Repor o adaptador para as definições de fábrica?
+23=Repor
+24=A repor o adaptador...
