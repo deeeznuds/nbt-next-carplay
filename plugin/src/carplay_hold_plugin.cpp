@@ -72,6 +72,7 @@ const char* const kHold="/dev/shmem/cpd-hold";
 const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
 const char* const kShow="/dev/shmem/cpd-show";
+const char* const kNight="/dev/shmem/cpd-night";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
 const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
@@ -365,11 +366,27 @@ void Watcher::run() {
     e->app->post(this,500);
 }
 Entry entry;
-bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
+void cdsText(const bmw::BasicString<unsigned short>& v,char* text,size_t size) {
     const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);
-    char text[64]; size_t n=0;
-    while(p&&p[n]&&n<sizeof(text)-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
+    size_t n=0;
+    while(p&&p[n]&&n<size-1){text[n]=p[n]<0x80?(char)p[n]:'?';++n;}
     text[n]=0;
+}
+bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v) {
+    char text[64]; cdsText(v,text,sizeof(text));
+    const char* const key="\"headlights\":";
+    const char* d=strstr(text,key);
+    if(!d)return true;
+    const int on=atoi(d+strlen(key))!=0?1:0;
+    static int last=-1;
+    if(on==last)return true;
+    last=on;
+    plogv("headlights",on);
+    if(on)touch(kNight); else unlink(kNight);
+    return true;
+}
+bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
+    char text[64]; cdsText(v,text,sizeof(text));
     const char* d=text; while(*d&&(*d<'0'||*d>'9'))++d;
     const int st=*d?atoi(d):-1;
     static int last=-100;
@@ -406,6 +423,10 @@ public:
         bmw::CdsDelegate d={app,&onPdc};
         fn(app,name,0,d);
         plog("parking sensors: CDS handler for sensors.PDCStatus registered");
+        bmw::BasicString<char> lights("controls.headlights");
+        bmw::CdsDelegate dl={app,&onHeadlights};
+        fn(app,lights,0,dl);
+        plog("lights: CDS handler for controls.headlights registered");
     }
 };
 CdsSubscribe g_cds;

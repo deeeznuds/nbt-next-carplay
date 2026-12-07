@@ -17,7 +17,7 @@ bool Parcel::readBool(bool& o) const { o=v; return true; }
 template<class R,class A1,class A2,class A3,class A4> struct Delegate { void* object; R (*stub)(void*,A1); };
 typedef Delegate<bool,const Parcel&,void,void,void> ActionDelegate;
 typedef Delegate<bool,const BasicString<unsigned short>&,void,void,void> CdsDelegate;
-CdsDelegate cds; bool cdsSet=false;
+CdsDelegate cds; bool cdsSet=false; std::vector<CdsDelegate> cdsAll;
 class TextID { public: explicit TextID(unsigned); private: uint32_t s_[4]; };
 TextID::TextID(unsigned){}
 struct Q { long long at; Runnable* r; };
@@ -34,13 +34,14 @@ void PluginApp::updateModel(unsigned,const TextID&){}
 void PluginApp::setProperty(unsigned c,unsigned pr,const Parcel& v){ if(pr==3) vis[c]=v.v?1:0; }
 void PluginApp::addHandler(unsigned st,unsigned ty,const ActionDelegate& d){ h[st*100+ty]=d; }
 bool PluginApp::start(){ started=true; return true; }
-void PluginApp::cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate& d){ if(!cdsSet){ cds=d; cdsSet=true; } }
+void PluginApp::cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate& d){ cdsAll.push_back(d); if(!cdsSet){ cds=d; cdsSet=true; } }
 }
 struct PluginAppInfo { uint16_t major,minor; const char* name; const char* vendor;
   bmw::IPluginApp*(*create)(bmw::IDispatcher&,const char*,const bmw::Bundle&,const bmw::Bundle&); void(*destroy)(bmw::IPluginApp*); };
 extern "C" PluginAppInfo pluginAppInfo;
 static void pump(int msec){ long long end=bmw::ms()+msec; while(bmw::ms()<end){ for(size_t i=0;i<bmw::q.size();++i) if(bmw::q[i].at<=bmw::ms()){ bmw::Runnable* r=bmw::q[i].r; bmw::q.erase(bmw::q.begin()+i); if(bmw::started) r->run(); break; } usleep(20000);} }
 static void pdc(int v){ static unsigned short t[2][16]; const char* a=v==1?"{\"PDCStatus\":1}":"{\"PDCStatus\":2}"; unsigned short* b=t[v==1]; int i=0; for(;a[i];++i)b[i]=a[i]; b[i]=0; struct{const unsigned short* p;} bs={b}; bmw::cds.stub(bmw::cds.object,*(const bmw::BasicString<unsigned short>*)&bs); }
+static void lights(const char* a){ static unsigned short b[40]; int i=0; for(;a[i]&&i<39;++i)b[i]=a[i]; b[i]=0; struct{const unsigned short* p;} bs={b}; bmw::CdsDelegate d=bmw::cdsAll[1]; d.stub(d.object,*(const bmw::BasicString<unsigned short>*)&bs); }
 static void focus(unsigned st,bool v){ bmw::Parcel p; p.v=v; bmw::ActionDelegate d=bmw::h[st*100+1]; d.stub(d.object,p); }
 
 static const char* L="/dev/shmem/cpd-live"; static const char* H="/dev/shmem/cpd-hold"; static const char* R="/dev/shmem/cpd-rehold";
@@ -123,5 +124,12 @@ int main(){
   focus(21,false); focus(20,true); pump(200); focus(20,false); focus(21,true); pump(200); ck(has(RS),"question then confirm: restart runs");
   unlink(RS); focus(21,false); focus(21,true); pump(200); ck(!has(RS),"restart page again without a new question: nothing happens");
   ck(bmw::popup.size()==3,"priority popup never sent again");
+  const char* NI="/dev/shmem/cpd-night"; unlink(NI);
+  ck(bmw::cdsAll.size()==2,"two car data handlers: parking sensors and headlights");
+  lights("{\"headlights\":1}"); ck(has(NI),"headlights on: night file");
+  lights("{\"error\":400}"); ck(has(NI),"error answer: night file kept");
+  lights("{\"headlights\":0}"); ck(!has(NI),"headlights off: night file removed");
+  lights("{\"headlights\":2}"); ck(has(NI),"headlights value 2: night file");
+  unlink(NI);
   pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }

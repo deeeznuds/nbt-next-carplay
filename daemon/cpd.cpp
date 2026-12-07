@@ -466,7 +466,9 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
 static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
-static int g_hw_value = 18;
+static int g_hw_value_day = 15, g_hw_value_night = 18;
+#define F_NIGHT "/dev/shmem/cpd-night"
+static volatile int g_night = 0;
 static char g_hw_bin[96] = HW_BIN;
 static int g_hw_fps = 60;
 #define HW_FAIL "/var/carplay_hwfail"
@@ -1053,6 +1055,11 @@ static void hw_text(const char *path, const char *text){
     if(write(fd, text, strlen(text)) < 0){}
     close(fd);
 }
+static void hw_value_put(void){
+    const int v = g_night ? g_hw_value_night : g_hw_value_day;
+    if(v >= 0){ char t[16]; snprintf(t, sizeof t, "%d\n", v); hw_text(HW_DIR "/decoder.value", t); }
+    else unlink(HW_DIR "/decoder.value");
+}
 static volatile int g_hw_nudge = 0;
 static volatile long g_hw_idle_ms = 0;
 static int g_hw_show_s = 40;
@@ -1107,8 +1114,7 @@ static void *hw_thread(void *){
     else { unlink(HW_DIR "/dummy.off"); hw_text(HW_DIR "/dummy.id", g_hw_dummy); }
     printf("hw: placeholder stream %s\n", g_hw_dummy); fflush(stdout);
     hw_text(HW_DIR "/decoder.stale", "0\n");
-    if(g_hw_value >= 0){ char v[16]; snprintf(v, sizeof v, "%d\n", g_hw_value); hw_text(HW_DIR "/decoder.value", v); }
-    else unlink(HW_DIR "/decoder.value");
+    hw_value_put();
     int nudge = 0;
     if(hw_pid_alive()){ nudge = access(HW_DIR "/nostale", F_OK) != 0;
         printf("hw: decoder already running, using it%s\n", nudge ? " (it hides a still picture, key frames keep it up)" : ""); fflush(stdout); }
@@ -1190,6 +1196,13 @@ static void *cmd_thread(void *){
             if(want != g_grab){ g_grab = want;
                 if(want){ g_ar_want = now_us(); session_show(); } else session_hide();
                 printf("hold: iDrive %s the hold page -> CarPlay %s\n", want ? "is on" : "left", want ? "shown" : "hidden"); fflush(stdout); }
+        }
+        {
+            const int night = access(F_NIGHT, F_OK) == 0;
+            if(night != g_night){ g_night = night;
+                if(g_hw) hw_value_put();
+                send_key(night ? 16 : 17);
+                printf("light: headlights %s -> %s theme\n", night ? "on" : "off", night ? "night" : "day"); fflush(stdout); }
         }
         int fd = open(CMDFILE, O_RDONLY);
         if(fd < 0) continue;
@@ -1418,7 +1431,7 @@ static void log_text(const char *what, const unsigned char *b, int n){
 static void send_open(int W, int H, int FPS){
     unsigned openb[7] = { (unsigned)W,(unsigned)H,(unsigned)FPS, 5, 49152, 2, 2 };
     send_msg(1, openb, sizeof(openb));
-    send_int_file("/tmp/night_mode", 0);
+    send_int_file("/tmp/night_mode", (unsigned)g_night);
     send_int_file("/tmp/hand_drive_mode", 0);
     send_int_file("/tmp/charge_mode", 0);
     send_file("/tmp/box_name", "AutoBox", 7);
@@ -1459,7 +1472,9 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "show=", 5)) g_autoshow = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hw=", 3)) g_hw = atoi(eq+1) != 0;
           else if(!strncmp(argv[i], "hwdummy=", 8)) snprintf(g_hw_dummy, sizeof g_hw_dummy, "%s", eq+1);
-          else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwvalue=", 8)) g_hw_value_day = g_hw_value_night = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
+          else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
           else if(!strncmp(argv[i], "hwbin=", 6)) snprintf(g_hw_bin, sizeof g_hw_bin, "%s", eq+1);
           else if(!strncmp(argv[i], "hwfps=", 6)) g_hw_fps = atoi(eq+1) == 60 ? 60 : 30;
@@ -1486,6 +1501,8 @@ int main(int argc, char **argv){
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    g_night = access(F_NIGHT, F_OK) == 0;
+    printf("light: %s theme at start\n", g_night ? "night" : "day"); fflush(stdout);
     if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
     if(unlink("/var/carplay_hw_once") == 0){ g_hw = 1; printf("hw: /var/carplay_hw_once taken, hardware video for this start only\n"); fflush(stdout); }
     if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
