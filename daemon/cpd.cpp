@@ -187,6 +187,7 @@ static volatile int g_ar_built = 0;
 static volatile long long g_ar_want = 0;
 static int g_grab = 0;
 static int aroute(int build);
+static void hmi_menu(void);
 static unsigned char g_ar[ARING];
 static unsigned g_aw = 0, g_ard = 0;
 static pthread_mutex_t g_am;
@@ -468,6 +469,7 @@ static int g_hw = 0;
 static char g_hw_dummy[16] = "-236";
 static int g_hw_value_day = 15, g_hw_value_night = 18;
 #define F_NIGHT "/dev/shmem/cpd-night"
+#define F_HMIKEY "/dev/shmem/cpd-hmikey"
 static volatile int g_night = 0;
 static char g_hw_bin[96] = HW_BIN;
 static int g_hw_fps = 60;
@@ -1204,6 +1206,7 @@ static void *cmd_thread(void *){
                 send_key(night ? 16 : 17);
                 printf("light: headlights %s -> %s theme\n", night ? "on" : "off", night ? "night" : "day"); fflush(stdout); }
         }
+        if(unlink(F_HMIKEY) == 0) hmi_menu();
         int fd = open(CMDFILE, O_RDONLY);
         if(fd < 0) continue;
         int n = read(fd, buf, sizeof(buf) - 1);
@@ -1269,6 +1272,8 @@ static void knob_hardkey(int slot, int down){
     }
     if(slot == 3 || slot == 4) g_ar_want = now_us() + 1200000;
 }
+static volatile unsigned g_ccs_src = 0, g_ccs_dst = 0, g_ccs_counter = 0, g_ccs_known = 0, g_hmi_src = 0, g_hmi_dst = 0;
+static volatile unsigned g_own_c1 = 0x100, g_own_c2 = 0x100; static volatile long g_own_until = 0;
 static void knob_feed(const unsigned char *pl, unsigned ln){
     if(ln < 32 || k_le32(pl+4) != 2) return;
     uint8_t fb = pl[16], inst = pl[17], op = pl[20]; uint16_t fkt = k_le16(pl+18);
@@ -1287,6 +1292,7 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
         } else g_mfl_dir = 0;
         return;
     }
+    if(fb == 0xE5 && op == 0xC && inst == 0x0F && fkt == 0xC06){ g_hmi_dst = k_le16(pl+12); g_hmi_src = k_le16(pl+14); return; }
     if(fb != 0xE5 || op != 0xC || inst != 0x01) return;
     if(fkt == 0xC10 && dlen >= 7){
         if(d[2]==0xFF || d[5]!=0x1E){ g_k_lastpos = -1; return; }
@@ -1296,6 +1302,8 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
         if(delta) knob_rotary(delta);
     } else if(fkt == 0xC20 && dlen >= 7){
         if(d[2]==0xFF) return;
+        if(k_now() < g_own_until && (d[2] == g_own_c1 || d[2] == g_own_c2)) return;
+        g_ccs_dst = k_le16(pl+12); g_ccs_src = k_le16(pl+14); g_ccs_counter = d[2]; g_ccs_known = 1;
         uint8_t st=d[3], dir=d[4], clus=d[5], sens=d[6];
         if(st > 2) return; int down = st != 0;
         if(clus == 0x1E){ if(sens==1 && down!=g_k_push){ g_k_push=down; knob_push(down); } }
@@ -1348,6 +1356,33 @@ static int aroute(int build){
     if(!build && r == 1) unlink(AROUTE_FLAG);
     if(build && r == -1) unlink(AROUTE_FLAG);
     return r;
+}
+static int hmi_key_msg(unsigned src, unsigned dst, unsigned counter, unsigned status, unsigned bit){
+    unsigned char m[44]; memset(m, 0, sizeof m);
+    put32(m, g_m_client);
+    put32(m + 4, 0); put32(m + 8, 1); put32(m + 12, 0);
+    m[16] = dst; m[17] = dst >> 8; m[18] = src; m[19] = src >> 8;
+    m[20] = 0xE5; m[21] = 0x01; m[22] = 0x20; m[23] = 0x0C; m[24] = 0xC;
+    put32(m + 28, g_m_client); put32(m + 32, 7);
+    m[36] = 0x01; m[37] = 0x1D; m[38] = counter; m[39] = status; m[42] = bit;
+    return dsi_request(0x2, m, sizeof m);
+}
+static unsigned hmi_next_counter(unsigned c){ c = (c + 1) & 0xff; return c == 0xff ? 0 : c; }
+static void hmi_menu(void){
+    unsigned src = g_ccs_src, dst = g_ccs_dst; const char *from = "last controller key";
+    if(!src || !dst){ src = g_hmi_src; dst = g_hmi_dst; from = "controller's periodic message"; }
+    if(g_grab){ printf("hmikey: MENU not sent, CarPlay is on screen\n"); fflush(stdout); return; }
+    if(g_m_client == 0xffffffffu){ printf("hmikey: MENU not sent, no MOST registration\n"); fflush(stdout); return; }
+    if(!src || !dst){ printf("hmikey: MENU not sent, the controller's address has not been seen yet\n"); fflush(stdout); return; }
+    const unsigned known = g_ccs_known, c1 = hmi_next_counter(g_ccs_counter), c2 = hmi_next_counter(c1);
+    g_ccs_counter = c2; g_own_c1 = c1; g_own_c2 = c2; g_own_until = k_now() + 1500;
+    int r0 = 0;
+    if(!known){ r0 = hmi_key_msg(src, dst, 0xFF, 3, 0); usleep(100000); }
+    const int r1 = hmi_key_msg(src, dst, c1, 1, 0x01);
+    usleep(100000);
+    const int r2 = hmi_key_msg(src, dst, c2, 0, 0x01);
+    printf("hmikey: MENU to the HMI (%04X->%04X from the %s, counters %02x %02x%s), send rc=%d %d %d\n",
+           src, dst, from, c1, c2, known ? "" : ", controller silent so far: ff first", r0, r1, r2); fflush(stdout);
 }
 static void most_info(unsigned id, const unsigned char *pl, unsigned ln){
     if(id == 0x80000000u && ln >= 6){
@@ -1501,6 +1536,7 @@ int main(int argc, char **argv){
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
     unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    unlink(F_HMIKEY);
     g_night = access(F_NIGHT, F_OK) == 0;
     printf("light: %s theme at start\n", g_night ? "night" : "day"); fflush(stdout);
     if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;

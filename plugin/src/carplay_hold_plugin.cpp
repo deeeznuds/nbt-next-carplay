@@ -73,6 +73,7 @@ const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
 const char* const kShow="/dev/shmem/cpd-show";
 const char* const kNight="/dev/shmem/cpd-night";
+const char* const kHmiKey="/dev/shmem/cpd-hmikey";
 const char* const kDir="/var/opt/hmi/data/rw/Plugins/NbtCarPlay";
 const unsigned kEntryState=10, kHoldState=13, kFocus=1, kVisible=11, kStatusModel=4;
 const unsigned kOpenButton=12, kSeparator=14, kPropVisible=3;
@@ -359,6 +360,7 @@ void Watcher::run() {
     if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
     if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
         ++backTries;
+        if(backTries==3){touch(kHmiKey);plogv("back: not taken, MENU asked from the daemon");}
         if(backTries<=40||backTries%4==0)e->back("back: again");
         if(backTries==41)plogv("back: the HMI has not taken 20 requests, asking every 2 s now");
     }

@@ -95,7 +95,11 @@ int main(){
   pdc(2); pump(700); ck(has(H),"parking view off: shown again");
   size_t n1=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(4000); ck(bmw::events.size()==n1&&!has(H),"parking view took the page: no event, hidden");
-  pdc(2); pump(1500); ck(bmw::events.size()>=n1+1,"parking view off: event");
+  const char* HK="/dev/shmem/cpd-hmikey"; unlink(HK);
+  pdc(2); pump(400); ck(!has(HK),"parking view off: no MENU request at once");
+  pump(1100); ck(bmw::events.size()>=n1+1,"parking view off: event");
+  ck(has(HK),"request not taken for a second: MENU asked from the daemon");
+  unlink(HK); pump(3000); ck(!has(HK),"MENU asked once for one parking view");
   focus(13,true); pump(600);
   size_t before=bmw::events.size();
   for(int i=0;i<14;i++){ stamp(0); focus(13,false); pump(1300); focus(13,true); pump(200); }
@@ -111,7 +115,11 @@ int main(){
   focus(13,false); pump(700); pdc(1); pump(300); pdc(2); pump(300); pdc(1); pump(300); pdc(2); pump(1500);
   ck(bmw::events.size()>n4b,"sensors on and off twice: the return is still wanted");
   focus(13,true); pump(600); ck(has(H),"back on the hold page: shown");
+  unlink(HK);
   pdc(1); pump(300); pdc(2); pump(700); ck(has(H),"parking view over the held page: shown again without an event");
+  pump(1500); ck(!has(HK),"parking view over the held page: no MENU request");
+  pdc(1); pump(100); focus(13,false); pump(600); pdc(2); pump(150); focus(13,true); pump(2000);
+  ck(!has(HK),"request taken at once: no MENU request");
   size_t n5=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(600); mk(LV); pdc(2); pump(1500);
   ck(bmw::events.size()==n5,"MENU during the parking view: no return");
