@@ -530,7 +530,7 @@ static unsigned long g_vdropped = 0, g_vskipped = 0;
 
 #define HW_DIR "/dev/shmem/cpd-hw"
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
-static int g_hw = 0;
+static int g_hw = 1;
 static char g_hw_dummy[16] = "-236";
 static int g_hw_value_day = 15, g_hw_value_night = 18;
 #define F_NIGHT "/dev/shmem/cpd-night"
@@ -1695,6 +1695,7 @@ int main(int argc, char **argv){
     printf("light: %s theme at start\n", g_night ? "night" : "day"); fflush(stdout);
     if(!g_hw && access("/var/carplay_hw", F_OK) == 0) g_hw = 1;
     if(unlink("/var/carplay_hw_once") == 0){ g_hw = 1; printf("hw: /var/carplay_hw_once taken, hardware video for this start only\n"); fflush(stdout); }
+    if(g_hw && access(g_hw_bin, X_OK) != 0){ g_hw = 0; printf("hw: %s is missing, drawing in software\n", g_hw_bin); fflush(stdout); }
     if(g_hw && access(HW_FAIL, F_OK) == 0){ g_hw = 0; printf("hw: " HW_FAIL " exists, drawing in software\n"); fflush(stdout); }
     if(!g_asrc_set && access("/var/carplay_f6", F_OK) == 0){ g_asrc = 1; g_arate = 48000; g_aconn = 0xF6; g_adev = "input_stereo_1"; }
     else if(!g_asrc_set && access("/var/carplay_noasrc", F_OK) != 0){ g_asrc = 1; g_arate = 48000; }
